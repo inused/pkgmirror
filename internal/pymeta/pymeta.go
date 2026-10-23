@@ -58,7 +58,7 @@ type Metadata map[string]Entry
 func ParseMetadata(r io.Reader) (Metadata, error) {
 	var m Metadata
 	if err := json.NewDecoder(r).Decode(&m); err != nil {
-		return nil, fmt.Errorf("解析 uv 下载元数据失败（可能上游格式已变更，请升级 pymirror）: %w", err)
+		return nil, fmt.Errorf("解析 uv 下载元数据失败（可能上游格式已变更，请升级 pkgmirror）: %w", err)
 	}
 	return m, nil
 }

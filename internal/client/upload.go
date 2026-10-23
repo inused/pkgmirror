@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"pymirror/internal/manifest"
+	"pkgmirror/internal/manifest"
 )
 
 // UploadOptions 是 upload 子命令的全部输入。

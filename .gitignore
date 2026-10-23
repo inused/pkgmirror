@@ -10,3 +10,6 @@ downloads/
 # 本机配置（从 server/client.example.toml 拷贝）
 server.toml
 client.toml
+
+# macOS 系统文件
+.DS_Store
