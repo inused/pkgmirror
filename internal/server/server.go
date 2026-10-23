@@ -28,7 +28,7 @@ import (
 
 // Config 是服务端配置，对应 server.toml。
 type Config struct {
-	// Listen 是监听地址，默认 ":8080"。
+	// Listen 是监听地址，默认 ":19999"。
 	Listen string `toml:"listen"`
 	// Root 是数据根目录，pypi/ 与 python/ 的父目录（每个子目录是一种镜像
 	// 类型，扩展新镜像时平铺新增，如 node/），默认 "./data"。
@@ -47,7 +47,7 @@ type Config struct {
 //	@return Config 解析出的配置，Root 恒为绝对路径。
 //	@return error 文件存在但 TOML 解析失败，或 Root 解析后为空时的错误。
 func LoadConfig(path string) (Config, error) {
-	cfg := Config{Listen: ":8080", Root: "./data", Users: map[string]string{}}
+	cfg := Config{Listen: ":19999", Root: "./data", Users: map[string]string{}}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

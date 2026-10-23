@@ -239,7 +239,7 @@ func runServer(args []string) error {
 		*configPath = paths.FindConfig("server.toml")
 	}
 	if _, err := os.Stat(*configPath); err != nil {
-		log.Printf("提示: 未找到配置文件 %s（当前目录与二进制目录均无），使用默认值（监听 :8080，数据目录在二进制目录下，未启用认证）", *configPath)
+		log.Printf("提示: 未找到配置文件 %s（当前目录与二进制目录均无），使用默认值（监听 :19999，数据目录在二进制目录下，未启用认证）", *configPath)
 	}
 	cfg, err := server.LoadConfig(*configPath)
 	if err != nil {

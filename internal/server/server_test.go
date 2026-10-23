@@ -319,7 +319,7 @@ func TestLoadConfig(t *testing.T) {
 	}
 	// 不存在 → 默认值（root 相对二进制目录，绝对路径）
 	cfg, err = LoadConfig(filepath.Join(dir, "none.toml"))
-	if err != nil || cfg.Listen != ":8080" || !filepath.IsAbs(cfg.Root) || filepath.Base(cfg.Root) != "data" {
+	if err != nil || cfg.Listen != ":19999" || !filepath.IsAbs(cfg.Root) || filepath.Base(cfg.Root) != "data" {
 		t.Errorf("缺失配置应返回默认值: %+v err=%v", cfg, err)
 	}
 	// 非法 TOML → 报错
