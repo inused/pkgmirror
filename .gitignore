@@ -1,0 +1,12 @@
+# 构建产物
+dist/
+
+# 服务端数据目录
+data/
+
+# 默认下载产出目录
+downloads/
+
+# 本机配置（从 server/client.example.toml 拷贝）
+server.toml
+client.toml
