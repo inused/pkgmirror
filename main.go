@@ -6,6 +6,7 @@
 //	pkgmirror server  [--config server.toml]
 //	pkgmirror download python 3.12 [3.12.4 ...] [--platform linux] [--arch x86_64]
 //	pkgmirror download pypi --python 3.12 包名==版本... [-r FILE] [-o 目录]
+//	pkgmirror download node 22 [--lts] [--dist-url URL] [-o 目录]
 //	pkgmirror upload --server http://user:pass@host:port <目录>
 package main
 
@@ -18,6 +19,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"pkgmirror/internal/client"
+	"pkgmirror/internal/node"
 	"pkgmirror/internal/paths"
 	"pkgmirror/internal/server"
 )
@@ -62,18 +64,19 @@ func usage() {
 
 子命令:
   server    启动镜像服务端（pip/uv 安装源、npm registry、文件浏览与上传页面），长期运行
-  download  按需下载 PyPI 包、CPython 安装包与 npm 包（代理/索引/反代可配），产出目录供 upload 上传
+  download  按需下载 PyPI 包、CPython/Node 安装包与 npm 包（代理/索引/镜像源可配），产出目录供 upload 上传
   upload    把 download 产出的目录上传到服务端
 
 整体流程:
-  1. pkgmirror download python 3.                    下载 Python 安装包
+  1. pkgmirror download python 3.12                  下载 Python 安装包
      pkgmirror download pypi --python 3.12 six       下载 PyPI 包
      pkgmirror download npm lodash                   下载 npm 包
+     pkgmirror download node 22                      下载 Node 安装包
   2. pkgmirror upload --server http://user:pass@host:port downloads
   3. 使用方配置（一次即可，之后 uv pip install / uv python install 走镜像）:
      export UV_INDEX_URL=http://user:pass@host:port/simple
      export UV_PYTHON_INSTALL_MIRROR=http://user:pass@host:port/python
-     npm 接入见服务端首页（.npmrc 的 registry 与 _auth 配置）
+     npm 接入与 Node 版本管理器接入见服务端首页
 `)
 }
 
@@ -82,18 +85,20 @@ func usage() {
 // 因此这里只概述能力并指明语法所在层级，避免帮助与行为不符。
 func usageDownload() {
 	fmt.Print(`用法:
-  pkgmirror download <python|pypi|npm> [参数] [选项]
-  对 python、pypi 或 npm 加 -h 查看各自完整的参数与选项语法
+  pkgmirror download <python|pypi|npm|node> [参数] [选项]
+  对 python、pypi、npm 或 node 加 -h 查看各自完整的参数与选项语法
 
 下载类型:
   python  下载 CPython 安装包（供 uv python install 使用）；版本为位置参数（如 3.12 或 3.12.4），支持按操作系统与架构过滤，--all 可下载全部历史补丁版
   pypi    下载 PyPI 包，自动解析全部依赖；包名为位置参数（如 six 或 six==1.17.0），裸包名自动取兼容目标 Python 的最新版，全部写成 包名==版本 时无需 uv 直接下载
   npm     下载 npm 包，自动解析全部依赖（含 scoped 包）；包名为位置参数（如 lodash 或 lodash@^4），-r 可给 package.json 或现成的 package-lock.json（后者无需 npm）
+  node    下载 Node.js 官方可移植归档（内网解压配 PATH 即用，版本管理器可直接从镜像安装）；版本为位置参数（如 22 或 22.11.0），--lts 追加当前最新 LTS
 
 三类下载共有的能力（选项写在资源类型之后，长短参数与语法见各自 -h）:
   HTTP 代理（--proxy，或 HTTP_PROXY/HTTPS_PROXY 环境变量）、
   PyPI 索引切换（--index-url，或 UV_INDEX_URL/PIP_INDEX_URL/pip.conf）、
   npm registry 切换（--registry，npm 层使用）、
+  Node dist 源切换（--dist-url，或 NODE_DIST_URL 环境变量，node 层使用）、
   GitHub 反代（--github-prefix）、客户端配置文件（--config，默认 client.toml）、
   输出目录（-o，默认固定 downloads/，重复执行自动增量合并清单）
 `)
@@ -121,6 +126,32 @@ func usageDownloadNpm() {
   pkgmirror download npm lodash@^4 @babel/core
   pkgmirror download npm -r /path/to/package-lock.json --platform windows
   pkgmirror download npm --node 18.20.1 express
+`)
+}
+
+// usageDownloadNode 打印 download node 层帮助。
+func usageDownloadNode() {
+	fmt.Print(`用法:
+  pkgmirror download node [版本]... [选项]
+
+下载 Node.js 官方发行版（nodejs.org/dist）的可移植归档与官方校验清单 SHASUMS256.txt。
+内网解压归档配 PATH 即可用；服务端按官方 dist 目录布局存储，nvm / nvm-windows /
+n / mise 换镜像变量即可直接安装（接入配置见服务端首页）。
+
+参数与选项:
+  版本                 零个或多个，空格或逗号分隔；22 取该主版本最新补丁，22.11 取该 minor 最新补丁，22.11.0 精确
+  --lts                当前最新 LTS 版本（与版本参数互斥，二者取其一）
+  -p, --platform LIST  按操作系统过滤：linux,darwin,windows；默认全部
+  --arch LIST          按架构过滤：x86_64,aarch64（别名 amd64/arm64）；默认全部
+  --dist-url URL       dist 源根地址；默认依次取 client.toml、NODE_DIST_URL、官方源（https://nodejs.org/dist）
+
+只下载可移植归档（linux/macos 为 tar.xz，windows 为 zip），不含 msi/pkg 安装器、
+musl 变体与源码。归档按官方 SHASUMS256.txt 校验后落盘。
+
+示例:
+  pkgmirror download node 22
+  pkgmirror download node --lts --platform linux
+  pkgmirror download node 20.18.2 22 --platform linux,darwin --arch x86_64
 `)
 }
 
@@ -230,7 +261,7 @@ func runServer(args []string) error {
 func runDownload(args []string) error {
 	if len(args) == 0 {
 		usageDownload()
-		return fmt.Errorf("请指定下载类型：python、pypi 或 npm")
+		return fmt.Errorf("请指定下载类型：python、pypi、npm 或 node")
 	}
 	// 允许在 download 一层直接求助
 	switch args[0] {
@@ -243,8 +274,10 @@ func runDownload(args []string) error {
 		return runDownloadPypi(args[1:])
 	case "npm":
 		return runDownloadNpm(args[1:])
+	case "node":
+		return runDownloadNode(args[1:])
 	default:
-		return fmt.Errorf("未知的下载类型 %q（应为 python、pypi 或 npm）", args[0])
+		return fmt.Errorf("未知的下载类型 %q（应为 python、pypi、npm 或 node）", args[0])
 	}
 }
 
@@ -255,6 +288,7 @@ type dlFlags struct {
 	archs        *string
 	indexURL     *string
 	registry     *string
+	distURL      *string
 	githubPrefix *string
 	proxy        *string
 	configFile   *string
@@ -276,6 +310,7 @@ func newDownloadFlags(name string) dlFlags {
 		archs:        fs.String("arch", "", "按架构过滤（x86_64/aarch64，别名 amd64/arm64），逗号分隔，默认全部"),
 		indexURL:     fs.StringP("index-url", "i", "", "PyPI 索引地址"),
 		registry:     fs.StringP("registry", "R", "", "npm registry 地址（download npm 使用）"),
+		distURL:      fs.String("dist-url", "", "Node.js dist 源根地址（download node 使用）"),
 		githubPrefix: fs.StringP("github-prefix", "g", "", "GitHub 反代前缀"),
 		proxy:        fs.StringP("proxy", "x", "", "HTTP 代理地址，如 http://127.0.0.1:7890"),
 		configFile:   fs.StringP("config", "c", paths.FindConfig("client.toml"), "客户端配置文件路径，不存在则跳过"),
@@ -298,6 +333,7 @@ func (f dlFlags) resolveCommon() (client.DownloadCommon, error) {
 		Archs:        splitList(*f.archs),
 		IndexURL:     client.ResolveIndexURL(*f.indexURL, cfg.IndexURL),
 		Registry:     client.ResolveRegistry(*f.registry, cfg.Registry),
+		DistURL:      client.ResolveNodeDistURL(*f.distURL, cfg.NodeDistURL),
 		GitHubPrefix: firstNonEmpty(*f.githubPrefix, cfg.GitHubPrefix, os.Getenv("GITHUB_PREFIX")),
 		Proxy:        firstNonEmpty(*f.proxy, cfg.Proxy),
 		OutDir:       *f.outDir,
@@ -337,6 +373,56 @@ func runDownloadNpm(args []string) error {
 	}
 	log.Printf("npm registry: %s，目标 node: %s，代理: %s", opts.Registry, nodeDesc, proxyDesc(opts.Proxy))
 	return client.RunDownloadNpm(opts)
+}
+
+// runDownloadNode 执行 download node 子命令（位置参数为版本列表）。
+//
+//	@param args []string 子命令参数（已去掉资源类型）。
+//	@return error 选项解析或下载失败的原因。
+func runDownloadNode(args []string) error {
+	f := newDownloadFlags("node")
+	f.fs.Usage = usageDownloadNode
+	lts := f.fs.Bool("lts", false, "追加下载当前最新 LTS 版本")
+	f.fs.Parse(args)
+	common, err := f.resolveCommon()
+	if err != nil {
+		return err
+	}
+	opts := client.DownloadNodeOptions{DownloadCommon: common, LTS: *lts}
+	for _, v := range f.fs.Args() {
+		for _, item := range splitList(v) {
+			spec, err := node.ParseSpec(item)
+			if err != nil {
+				return err
+			}
+			opts.Versions = append(opts.Versions, spec)
+		}
+	}
+	// --lts 与版本参数互斥：显式指定版本时再静默附带最新 LTS 会混入
+	// 意料之外的版本（如指定 22 却多下载 24），直接拒绝并提示二选一
+	if len(opts.Versions) > 0 && *lts {
+		return fmt.Errorf("--lts 与版本参数互斥：要最新 LTS 单独用 --lts，要指定版本只写版本")
+	}
+	if len(opts.Versions) == 0 && !*lts {
+		return fmt.Errorf("请指定 Node 版本（如 22 或 22.11.0）或 --lts")
+	}
+	if opts.OutDir == "" {
+		opts.OutDir = "downloads"
+	}
+	client.PkgMirrorUAVersion = Version
+	log.Printf("Node dist 源: %s，目标: %s%s，代理: %s", opts.DistURL,
+		strings.Join(specStrings(opts.Versions), ","),
+		map[bool]string{true: " +lts", false: ""}[*lts], proxyDesc(opts.Proxy))
+	return client.RunDownloadNode(opts)
+}
+
+// specStrings 把版本目标列表转为描述串（日志用）。
+func specStrings(specs []node.Spec) []string {
+	out := make([]string, len(specs))
+	for i, s := range specs {
+		out[i] = s.String()
+	}
+	return out
 }
 
 // runDownloadPython 执行 download python 子命令（位置参数为版本列表）。

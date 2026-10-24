@@ -49,3 +49,15 @@ func TestDownloadFlagsInterspersed(t *testing.T) {
 		t.Errorf("位置参数应保持原顺序，实际 %v", args)
 	}
 }
+
+// TestDownloadNodeLtsExclusive 验证 --lts 与版本参数互斥、两者全缺时报错，
+// 校验发生在任何网络请求之前。
+func TestDownloadNodeLtsExclusive(t *testing.T) {
+	if err := runDownloadNode([]string{"22", "--lts"}); err == nil {
+		t.Error("版本与 --lts 同时给出应报错")
+	}
+	if err := runDownloadNode([]string{}); err == nil {
+		t.Error("无目标应报错")
+	}
+	// 合法输入（如 "22"）会走到真实下载，不在单测中触网，行为由冒烟覆盖
+}
