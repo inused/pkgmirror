@@ -9,7 +9,7 @@
 
 1. 外网机按需下载指定 Node 版本的可移植归档（Linux/macOS tar.xz、
    Windows zip）与该版本 `SHASUMS256.txt`，U 盘拷入内网一键上传；
-2. 内网服务端按官方 dist 布局（`/node/vX.Y.Z/`）提供文件，版本管理器与
+2. 内网服务端按官方 dist 布局（`/mirror/node/vX.Y.Z/`）提供文件，版本管理器与
    浏览页均可直接使用；
 3. 内网机器可解压归档配 PATH 直接运行（便携式，无需安装器）；
 4. 复用现有 Basic auth、上传幂等、manifest 契约与页面框架。
@@ -79,8 +79,8 @@ data/
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/node/` | Node 安装包浏览页：版本列表（版本、文件、大小） |
-| GET | `/node/{vX.Y.Z}/{file}` | 文件下载；404 返回提示页"外网执行 download node <版本> 补同步" |
+| GET | `/browse/node/` | Node 安装包浏览页：版本列表（版本、文件、大小） |
+| GET | `/mirror/node/{vX.Y.Z}/{file}` | 文件下载；404 返回提示页"外网执行 download node <版本> 补同步" |
 
 - 版本目录名校验 `^v\d+\.\d+\.\d+$`，文件名沿用 `fileRe` 白名单，
   路径穿越防护沿用；
@@ -111,13 +111,13 @@ data/
 Host 生成（占位凭据按现有 uv 接入块的写法）：
 
 ```bash
-export NVM_NODEJS_ORG_MIRROR=http://user:pass@host:19999/node   # nvm（curl，支持 URL 内嵌凭据）
-export N_NODE_MIRROR=http://user:pass@host:19999/node           # n（README 明确支持 URL 内嵌凭据）
-export MISE_NODE_MIRROR_URL=http://user:pass@host:19999/node    # mise（内嵌凭据未确认）
+export NVM_NODEJS_ORG_MIRROR=http://user:pass@host:19999/mirror/node   # nvm（curl，支持 URL 内嵌凭据）
+export N_NODE_MIRROR=http://user:pass@host:19999/mirror/node           # n（README 明确支持 URL 内嵌凭据）
+export MISE_NODE_MIRROR_URL=http://user:pass@host:19999/mirror/node    # mise（内嵌凭据未确认）
 ```
 
 ```powershell
-nvm node_mirror http://host:19999/node/                          # nvm-windows（写入 settings.txt）
+nvm node_mirror http://host:19999/mirror/node/                          # nvm-windows（写入 settings.txt）
 ```
 
 各管理器随后 `nvm install 22` / `n 22` / `nvm use 22` / `mise use -g node@22`
@@ -126,7 +126,7 @@ Volta 不支持自定义镜像，其用户走浏览页手工下载解压。
 
 ## 7. 附带变更：Python 安装包页面标注
 
-- `/python/` 页标题改为「Python 安装包（python-build-standalone 构建）」，
+- `/browse/python/` 页标题改为「Python 安装包（python-build-standalone 构建）」，
   cfgbar 下增加说明行：uv 下载的发行版由 Astral 以 CPython 官方源码构建，
   非 python.org 官方安装器；归档可复制到同系统（OS+架构）机器，解压配 PATH
   即可用（Windows 用 `python -m pip`，无 pip.exe；Linux 需 glibc ≥ 2.17）；
@@ -139,7 +139,7 @@ Volta 不支持自定义镜像，其用户走浏览页手工下载解压。
   7z/exe 排除、缺失标识报错）、SHASUMS256.txt 解析与校验、上传 type=node
   的版本格式与路径校验、路由与浏览页数据；
 - 集成冒烟（真实网络）：`download node 22 --platform linux` → upload →
-  curl 校验 `/node/vX/` 归档与 SHASUMS256.txt → 有 nvm 环境时设
+  curl 校验 `/mirror/node/vX/` 归档与 SHASUMS256.txt → 有 nvm 环境时设
   `NVM_NODEJS_ORG_MIRROR` 实测 `nvm install` 成功；重复 upload 幂等；
 - 交叉编译四平台通过。
 

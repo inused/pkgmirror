@@ -413,7 +413,7 @@ func TestDeleteFormRedirect(t *testing.T) {
 	form := url.Values{"type": {"pypi"}, "name": {"six"}}
 	hr, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/delete", strings.NewReader(form.Encode()))
 	hr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	hr.Header.Set("Referer", ts.URL+"/browse/")
+	hr.Header.Set("Referer", ts.URL+"/browse/pypi/")
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(hr)
 	if err != nil {
@@ -425,7 +425,7 @@ func TestDeleteFormRedirect(t *testing.T) {
 	}
 	loc := resp.Header.Get("Location")
 	// http.Redirect 可能补全为绝对 URL，按包含关系断言
-	if !strings.Contains(loc, "/browse/?msg=") {
+	if !strings.Contains(loc, "/browse/pypi/?msg=") {
 		t.Errorf("应重定向回 /browse/ 带 msg, 得到 %q", loc)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -455,7 +455,7 @@ func TestDeletePageButtons(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "golang", "go1.23.4.linux-amd64.tar.gz"), []byte("g"), 0o644)
 	writeGoModule(t, root, "github.com/spf13/cobra")
 
-	for _, page := range []string{"/browse/", "/python/", "/npm/", "/node/", "/golang/", "/browse/gomod/"} {
+	for _, page := range []string{"/browse/pypi/", "/browse/python/", "/browse/npm/", "/browse/node/", "/browse/golang/", "/browse/gomod/"} {
 		resp, err := http.Get(ts.URL + page)
 		if err != nil {
 			t.Fatal(err)

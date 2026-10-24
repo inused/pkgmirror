@@ -23,7 +23,7 @@ golang` 补装）、`download gomod -r` 对 go.mod 文件的输入（依赖闭�
 go.sum 保证，同 pypi 精确清单口径）、MVS 版本选择与 module graph
 pruning 复刻（递归展开用全量边超集替代）、go.sum 哈希（h1）校验（内网
 go 命令按 go.sum 校验 zip 兜底，外网端 sha256 记账）、msi / pkg 安装器、
-gvm / golang.org/dl 辅助命令接入、sumdb 转发（`/goproxy/sumdb/` 不实现，
+gvm / golang.org/dl 辅助命令接入、sumdb 转发（`/mirror/goproxy/sumdb/` 不实现，
 404 即回退）、HTTPS。
 
 ## 2. 与 python / node / npm 镜像的差异
@@ -136,13 +136,13 @@ data/
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/golang/` | Go 安装包浏览页（版本、文件、大小） |
-| GET | `/golang/{file}` | 归档下载；404 返回提示页"外网执行 download golang 补同步" |
-| GET | `/goproxy/{模块}/@v/{版本}.{mod\|zip\|info}` | 模块文件，`http.ServeFile` |
-| GET | `/goproxy/{模块}/@v/list` | 目录扫描合成：`@v/` 下文件名取版本并集，每行一个 |
-| GET | `/goproxy/{模块}/@latest` | 最大版本的 `.info` 内容；缺失时合成 `{"Version":"..."}` |
+| GET | `/browse/golang/` | Go 安装包浏览页（版本、文件、大小） |
+| GET | `/mirror/golang/{file}` | 归档下载；404 返回提示页"外网执行 download golang 补同步" |
+| GET | `/mirror/goproxy/{模块}/@v/{版本}.{mod\|zip\|info}` | 模块文件，`http.ServeFile` |
+| GET | `/mirror/goproxy/{模块}/@v/list` | 目录扫描合成：`@v/` 下文件名取版本并集，每行一个 |
+| GET | `/mirror/goproxy/{模块}/@latest` | 最大版本的 `.info` 内容；缺失时合成 `{"Version":"..."}` |
 | GET | `/browse/gomod/` | 模块浏览列表（递归扫描含 `@v` 的目录） |
-| GET | `/browse/gomod/{模块}/` | 模块详情页：文件列表（链接指向 `/goproxy/` 协议端点） |
+| GET | `/browse/gomod/{模块}/` | 模块详情页：文件列表（链接指向 `/mirror/goproxy/` 协议端点） |
 
 - 路径解析用 `r.URL.EscapedPath()` + `url.PathUnescape`（npm 的 `%2F`
   手法）：模块路径段还原后再做 `!x` 大写解码；`!` 后非字母视为非法；
@@ -179,15 +179,15 @@ data/
 
 ```bash
 # Go 模块代理（go build / go mod download / go install 直接可用）
-export GOPROXY=http://user:pass@host:19999/goproxy
+export GOPROXY=http://user:pass@host:19999/mirror/goproxy
 export GOSUMDB=off            # go.sum 完整时普通模块免 sumdb 校验
 export GOTOOLCHAIN=local      # 工具链不走下载，新版本人工 download golang 补装
 ```
 
 ```bash
 # Go 安装包（版本管理器二选一）
-export MISE_GO_DOWNLOAD_MIRROR=http://user:pass@host:19999/golang   # mise
-export GO_DOWNLOAD_MIRROR=http://user:pass@host:19999/golang        # asdf-golang
+export MISE_GO_DOWNLOAD_MIRROR=http://user:pass@host:19999/mirror/golang   # mise
+export GO_DOWNLOAD_MIRROR=http://user:pass@host:19999/mirror/golang        # asdf-golang
 ```
 
 - `GOSUMDB=off` 后 go 命令信任镜像并把哈希写入 go.sum；仅 GOTOOLCHAIN=auto
@@ -223,7 +223,7 @@ GOPROXY 内嵌凭据、隔离目录 go build 全部通过；裸名 cobra 经 @la
 ## 8. 风险与约束
 
 1. **GOPROXY 对 http 代理的内嵌凭据**：已实测（go 1.20.7，2026-10）
-   `GOPROXY=http://user:pass@host/goproxy` 内嵌 Basic auth 可用，无凭据
+   `GOPROXY=http://user:pass@host/mirror/goproxy` 内嵌 Basic auth 可用，无凭据
    401 行为正常；早期社区反馈的"拒绝向非 TLS 代理发送凭据"未复现，
    若特定 go 版本出现 401，兜底同现有口径：匿名部署或浏览页手工下载。
 2. **GOTOOLCHAIN=auto 内网不可用**：工具链作为 `golang.org/toolchain` 模块
