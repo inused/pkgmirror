@@ -43,6 +43,8 @@ func main() {
 		err = runDownload(os.Args[2:])
 	case "upload":
 		err = runUpload(os.Args[2:])
+	case "delete":
+		err = runDelete(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -60,13 +62,14 @@ func usage() {
 	fmt.Print(`pkgmirror ` + Version + ` - uv/pip 离线镜像工具
 
 用法:
-  pkgmirror <server|download|upload> [参数]
+  pkgmirror <server|download|upload|delete> [参数]
   各层级均支持 -h 查看该层用法
 
 子命令:
   server    启动镜像服务端（pip/uv 安装源、npm registry、文件浏览与上传页面），长期运行
   download  按需下载 PyPI 包、CPython/Node 安装包与 npm 包（代理/索引/镜像源可配），产出目录供 upload 上传
   upload    把 download 产出的目录上传到服务端
+  delete    删除服务端上的包 / 模块 / 安装包，可选级联删除依赖项
 
 整体流程:
   1. pkgmirror download python 3.12                  下载 Python 安装包
@@ -282,6 +285,39 @@ func usageUpload() {
   -s, --server URL  服务端地址，如 http://user:pass@host:port（端口以服务端配置为准），凭据可直接嵌在地址里
   --user NAME       Basic auth 用户名（URL 已嵌凭据时可省略）
   --pass PASS       Basic auth 密码
+`)
+}
+
+// usageDelete 打印 delete 层帮助。
+func usageDelete() {
+	fmt.Print(`用法:
+  pkgmirror delete <pypi|npm|gomod> <包名|模块路径> [--deps] [选项]
+  pkgmirror delete <python|node|golang> <版本> [选项]
+
+删除服务端镜像上的指定资源，先打印将删清单，确认后执行（-y 跳过确认）。
+
+删除单位:
+  pypi 包名            整包目录（全部版本文件）
+  npm 包名             整包目录（scoped 含 @scope/ 前缀）
+  gomod 模块路径       整模块（@v 三件套全部版本）
+  python 版本          该 Python 版本全部平台安装包（3.12.15 精确，3.12 匹配 3.12.*）
+  node 版本            该版本目录（v22.14.0 精确，v22 匹配 v22.*）
+  golang 版本          该版本全部平台归档（1.23.4 精确，1.23 匹配 go1.23.*）
+
+  --deps               级联删除依赖项：删除目标后，其传递依赖中不再被镜像内
+                       其他包引用的一并删除（pypi/npm/gomod 专用，依赖关系从
+                       包内元数据实时推导；安装包类型无依赖概念，给出时报错）
+  -y, --yes            跳过确认直接删除（脚本用）
+
+  -s, --server URL     服务端地址，如 http://user:pass@host:port，凭据可直接嵌在地址里
+  --user NAME          Basic auth 用户名（URL 已嵌凭据时可省略）
+  --pass PASS          Basic auth 密码
+
+示例:
+  pkgmirror delete pypi requests -s http://user:pass@host:19999
+  pkgmirror delete npm lodash --deps -s http://host:19999 --user user --pass pass
+  pkgmirror delete gomod github.com/spf13/cobra --deps -s http://host:19999
+  pkgmirror delete python 3.12 -y -s http://host:19999
 `)
 }
 
@@ -653,6 +689,53 @@ func runUpload(args []string) error {
 	}
 	return client.RunUpload(client.UploadOptions{
 		Dir:    dir,
+		Server: *serverURL,
+		User:   *user,
+		Pass:   *pass,
+	})
+}
+
+// runDelete 执行删除子命令：解析类型与目标后交由客户端执行。
+//
+//	@param args []string 子命令参数（首项为镜像类型）。
+//	@return error 选项解析或删除失败的原因。
+func runDelete(args []string) error {
+	if len(args) == 0 {
+		usageDelete()
+		return fmt.Errorf("请指定删除类型：pypi、npm、gomod、python、node 或 golang")
+	}
+	typ := args[0]
+	if typ == "-h" || typ == "--help" || typ == "help" {
+		usageDelete()
+		return nil
+	}
+	switch typ {
+	case "pypi", "npm", "gomod", "python", "node", "golang":
+	default:
+		return fmt.Errorf("未知的删除类型 %q（应为 pypi、npm、gomod、python、node 或 golang）", typ)
+	}
+	fs := flag.NewFlagSet("delete "+typ, flag.ExitOnError)
+	fs.Usage = usageDelete
+	serverURL := fs.StringP("server", "s", "", "服务端地址，如 http://user:pass@host:port")
+	user := fs.String("user", "", "Basic auth 用户名")
+	pass := fs.String("pass", "", "Basic auth 密码")
+	deps := fs.Bool("deps", false, "级联删除依赖项（仅 pypi/npm/gomod）")
+	yes := fs.BoolP("yes", "y", false, "跳过确认直接删除")
+	fs.Parse(args[1:])
+	if fs.NArg() != 1 {
+		return fmt.Errorf("请指定一个删除目标（包名 / 模块路径 / 版本）；或加 -h 查看完整说明")
+	}
+	if *serverURL == "" {
+		return fmt.Errorf("必须用 --server 指定服务端地址，如 http://user:pass@host:port")
+	}
+	if *deps && (typ == "python" || typ == "node" || typ == "golang") {
+		return fmt.Errorf("%s 安装包无依赖概念，不支持 --deps", typ)
+	}
+	return client.RunDelete(client.DeleteOptions{
+		Type:   typ,
+		Name:   fs.Arg(0),
+		Deps:   *deps,
+		Yes:    *yes,
 		Server: *serverURL,
 		User:   *user,
 		Pass:   *pass,

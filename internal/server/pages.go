@@ -72,6 +72,9 @@ button[type=submit]:hover{background:#1a7f37}
 .cfgbar code{font-size:.85rem}
 .filterbar{margin:0 0 1rem}
 .filterbar .hint{margin-left:.6rem}
+form.delform{display:inline;background:none;border:none;padding:0;margin:0}
+button.delbtn{background:#fff;border:1px solid #d0d7de;color:#cf222e;border-radius:6px;padding:.15rem .6rem;font-size:.82rem;margin:0;cursor:pointer}
+button.delbtn:hover{background:#cf222e;border-color:#cf222e;color:#fff}
 </style>`
 
 // navHead 是人用页面的容器开头与导航条，各页面以 </div></body></html> 收尾。
@@ -205,11 +208,12 @@ export GO_DOWNLOAD_MIRROR=http://user:pass@{{.Host}}/golang        # asdf-golang
 var browseTpl = template.Must(template.New("browse").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>包列表 - pkgmirror</title>` + pageCSS + `</head><body>
 ` + navHead + `
 <h1>PyPI 包列表</h1>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 <div class="cfgbar">pip：<code>pip install --index-url http://user:pass@{{.Host}}/simple 包名</code><br/>
 uv：<code>export UV_INDEX_URL=http://user:pass@{{.Host}}/simple</code></div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤包名，如 req" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
-<table><thead><tr><th>包名</th><th>文件数</th><th>总大小</th></tr></thead><tbody>
-{{range .Rows}}<tr><td><a href="/browse/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td></tr>{{end}}
+<table><thead><tr><th>包名</th><th>文件数</th><th>总大小</th><th>操作</th></tr></thead><tbody>
+{{range .Rows}}<tr><td><a href="/browse/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除包 {{.Name}}（全部版本文件）？')"><input type="hidden" name="type" value="pypi"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无包。请先执行 <code>pkgmirror download pypi</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -225,11 +229,12 @@ var browsePkgTpl = template.Must(template.New("browsePkg").Funcs(tmplFuncs).Pars
 var pythonTpl = template.Must(template.New("python").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Python 安装包（python-build-standalone 构建）- pkgmirror</title>` + pageCSS + `</head><body>
 ` + navHead + `
 <h1>Python 安装包</h1>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 <p class="sub">python-build-standalone 构建：Astral 以 CPython 官方源码构建的便携归档，uv 的 <code>uv python install</code> 即从此下载（mise、bazel 等共用），<b>不是</b> python.org 官方安装器。归档可复制到同系统（OS+架构）的机器，解压配 PATH 直接使用：Windows 无 pip.exe（用 <code>python -m pip</code>，建议预装 VC++ 运行库），Linux 需 glibc ≥ 2.17。</p>
 <div class="cfgbar">uv：<code>export UV_PYTHON_INSTALL_MIRROR=http://user:pass@{{.Host}}/python</code></div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤，如 3.12 或 win" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
-<table><thead><tr><th>构建标签</th><th>Python 版本</th><th>文件</th><th>大小</th></tr></thead><tbody>
-{{range .Rows}}<tr><td>{{.Tag}}</td><td>{{.Version}}</td><td><a href="/python/{{.Tag}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td></tr>{{end}}
+<table><thead><tr><th>构建标签</th><th>Python 版本</th><th>文件</th><th>大小</th><th>操作</th></tr></thead><tbody>
+{{range .Rows}}<tr><td>{{.Tag}}</td><td>{{.Version}}</td><td><a href="/python/{{.Tag}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除 Python {{.Version}} 安装包（该版本全部平台文件）？')"><input type="hidden" name="type" value="python"><input type="hidden" name="name" value="{{.Version}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Python 安装包。请先执行 <code>pkgmirror download python x.y</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -244,10 +249,11 @@ var python404Tpl = template.Must(template.New("python404").Funcs(tmplFuncs).Pars
 var npmBrowseTpl = template.Must(template.New("npmBrowse").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>npm 包列表 - pkgmirror</title>` + pageCSS + `</head><body>
 ` + navHead + `
 <h1>npm 包列表</h1>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 <div class="cfgbar">npm：<code>npm config set registry http://{{.Host}}/npm/</code>（认证与 yarn 接入见首页）</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤包名，如 lodash" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
-<table><thead><tr><th>包名</th><th>文件数</th><th>总大小</th></tr></thead><tbody>
-{{range .Rows}}<tr><td><a href="/browse/npm/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td></tr>{{end}}
+<table><thead><tr><th>包名</th><th>文件数</th><th>总大小</th><th>操作</th></tr></thead><tbody>
+{{range .Rows}}<tr><td><a href="/browse/npm/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除包 {{.Name}}（全部版本文件）？')"><input type="hidden" name="type" value="npm"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 npm 包。请先执行 <code>pkgmirror download npm &lt;包名&gt;</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -265,6 +271,7 @@ var npmPkgTpl = template.Must(template.New("npmPkg").Funcs(tmplFuncs).Parse(`<!D
 var nodeTpl = template.Must(template.New("node").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Node.js 安装包 - pkgmirror</title>` + pageCSS + `</head><body>
 ` + navHead + `
 <h1>Node.js 安装包</h1>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 <p class="sub">官方 nodejs.org/dist 的可移植归档（Linux/macOS 为 tar.xz，Windows 为 zip），解压后把 bin 目录加入 PATH 即可运行。</p>
 <div class="cfgbar">nvm：<code>export NVM_NODEJS_ORG_MIRROR=http://user:pass@{{.Host}}/node</code><br/>
 n：<code>export N_NODE_MIRROR=http://user:pass@{{.Host}}/node</code><br/>
@@ -272,8 +279,8 @@ mise：<code>export MISE_NODE_MIRROR_URL=http://user:pass@{{.Host}}/node</code><
 nvm-windows：<code>nvm node_mirror http://{{.Host}}/node/</code>（执行一次，写入 settings.txt）<br/>
 四选一（用哪个工具执行对应一条）；nvm-windows / mise 的凭据限制与 fnm、Volta 情况见首页。</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤，如 22 或 win" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
-<table><thead><tr><th>版本</th><th>文件</th><th>大小</th></tr></thead><tbody>
-{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/node/{{.Version}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td></tr>{{end}}
+<table><thead><tr><th>版本</th><th>文件</th><th>大小</th><th>操作</th></tr></thead><tbody>
+{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/node/{{.Version}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除 Node {{.Version}}（该版本全部文件）？')"><input type="hidden" name="type" value="node"><input type="hidden" name="name" value="{{.Version}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Node 安装包。请先执行 <code>pkgmirror download node &lt;版本&gt;</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -295,13 +302,14 @@ var npm404Tpl = template.Must(template.New("npm404").Funcs(tmplFuncs).Parse(`<!D
 var golangTpl = template.Must(template.New("golang").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Go 安装包 - pkgmirror</title>` + pageCSS + `</head><body>
 ` + navHead + `
 <h1>Go 安装包</h1>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 <p class="sub">官方 dl.google.com/go 的发行归档（unix 为 tar.gz，windows 为 zip），解压后把其中的 go 目录配进 PATH 即可运行。布局与官方一致，全部文件平铺。</p>
 <div class="cfgbar">mise：<code>export MISE_GO_DOWNLOAD_MIRROR=http://user:pass@{{.Host}}/golang</code><br/>
 asdf-golang：<code>export GO_DOWNLOAD_MIRROR=http://user:pass@{{.Host}}/golang</code><br/>
 gvm 与 golang.org/dl 辅助命令不支持自定义镜像，从下表手工下载解压。</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤，如 1.23 或 linux" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
-<table><thead><tr><th>版本</th><th>文件</th><th>大小</th></tr></thead><tbody>
-{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/golang/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td></tr>{{end}}
+<table><thead><tr><th>版本</th><th>文件</th><th>大小</th><th>操作</th></tr></thead><tbody>
+{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/golang/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除 Go {{.Version}}（该版本全部平台归档）？')"><input type="hidden" name="type" value="golang"><input type="hidden" name="name" value="{{.Version}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Go 安装包。请先执行 <code>pkgmirror download golang &lt;版本&gt;</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -316,10 +324,11 @@ var golang404Tpl = template.Must(template.New("golang404").Funcs(tmplFuncs).Pars
 var gomodBrowseTpl = template.Must(template.New("gomodBrowse").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Go 模块列表 - pkgmirror</title>` + pageCSS + `</head><body>
 ` + navHead + `
 <h1>Go 模块列表</h1>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 <div class="cfgbar">Go 命令：<code>export GOPROXY=http://user:pass@{{.Host}}/goproxy GOSUMDB=off GOTOOLCHAIN=local</code>（完整接入说明见首页）</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤模块路径，如 cobra" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
-<table><thead><tr><th>模块路径</th><th>文件数</th><th>总大小</th></tr></thead><tbody>
-{{range .Rows}}<tr><td><a href="/browse/gomod/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td></tr>{{end}}
+<table><thead><tr><th>模块路径</th><th>文件数</th><th>总大小</th><th>操作</th></tr></thead><tbody>
+{{range .Rows}}<tr><td><a href="/browse/gomod/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除模块 {{.Name}}（全部版本三件套）？')"><input type="hidden" name="type" value="gomod"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Go 模块。请先执行 <code>pkgmirror download gomod -r go.sum</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
