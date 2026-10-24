@@ -6,10 +6,10 @@ Go 模块的按需镜像能力。
 
 ## 功能特性
 
-- **PyPI 包镜像**：PEP 503 simple 协议，pip / uv 直接可用
 - **Python 安装包镜像**：`uv python install` 直接可用（含精确补丁版本）
-- **npm 包镜像**：标准 registry 协议（packument + tarball），npm / pnpm / yarn 直接可用
+- **PyPI 包镜像**：PEP 503 simple 协议，pip / uv 直接可用
 - **Node 安装包镜像**：官方 nodejs.org/dist 布局（可移植归档 + SHASUMS256.txt），nvm / nvm-windows / n / mise 换镜像变量直接可用
+- **npm 包镜像**：标准 registry 协议（packument + tarball），npm / pnpm / yarn 直接可用
 - **Go 安装包镜像**：官方 dl.google.com/go flat 布局（归档 + .sha256 伴随文件），mise / asdf-golang 换镜像变量直接可用
 - **Go 模块镜像**：module proxy 协议（.mod/.zip/.info 静态 + @v/list 与 @latest 合成），GOPROXY 指向即用；go.sum 即精确闭包清单，裸模块名自动查上游 @latest 并按 .mod 递归展开依赖（下载端免外部工具）
 - **按需下载客户端**：自动解析依赖（uv / npm），支持按版本、操作系统、架构过滤；

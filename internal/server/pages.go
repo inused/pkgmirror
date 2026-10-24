@@ -175,8 +175,8 @@ var indexTpl = template.Must(template.New("index").Funcs(tmplFuncs).Parse(`<!DOC
 <div class="stats">
 <div class="stat"><b>{{.Tags}}</b><span>个 Python 构建标签</span></div>
 <div class="stat"><b>{{.Packages}}</b><span>个 PyPI 包</span></div>
-<div class="stat"><b>{{.NpmPackages}}</b><span>个 npm 包</span></div>
 <div class="stat"><b>{{.NodeVersions}}</b><span>个 Node 版本</span></div>
+<div class="stat"><b>{{.NpmPackages}}</b><span>个 npm 包</span></div>
 <div class="stat"><b>{{.GoVersions}}</b><span>个 Go 版本</span></div>
 <div class="stat"><b>{{.GoModules}}</b><span>个 Go 模块</span></div>
 </div>
@@ -190,14 +190,6 @@ export UV_PYTHON_INSTALL_MIRROR=http://user:pass@{{.Host}}/mirror/python</pre>
 <h2>pip 接入（把 user:pass 换成本服务账号）</h2>
 <pre id="c2">pip install --index-url http://user:pass@{{.Host}}/mirror/simple 包名</pre>
 <button class="copy" onclick="copyCmd('c2',this)">复制</button>
-</div>
-<div class="cfg">
-<h2>Go 接入（环境变量，把 user:pass 换成本服务账号）</h2>
-<pre id="c5">export GOPROXY=http://user:pass@{{.Host}}/mirror/goproxy
-export GOSUMDB=off
-export GOTOOLCHAIN=local</pre>
-<button class="copy" onclick="copyCmd('c5',this)">复制</button>
-<p class="hint">三行缺一不可的语义：GOPROXY 指镜像后 go build / go mod download 直接走镜像；GOSUMDB=off 让 go 命令信任镜像（go.sum 完整时哈希照常校验）；GOTOOLCHAIN=local 禁止工具链联网下载（镜像不提供 sumdb，auto 模式必然失败，需要新 Go 版本时外网 download golang 补装）。缺模块时 404，外网补跑 <code>pkgmirror download gomod -r go.sum</code>。</p>
 </div>
 <div class="cfg">
 <h2>npm / pnpm 接入（写入用户或项目 .npmrc；pnpm 读取同一文件）</h2>
@@ -218,6 +210,14 @@ nvm node_mirror http://{{.Host}}/mirror/node/                         # nvm-wind
 换源后照常 <code>nvm install 22</code> / <code>n 22</code> / <code>mise use -g node@22</code>。
 nvm-windows 与 mise 对 URL 内嵌凭据的支持未确认，401 时改匿名部署或走安装包页手工下载；
 fnm 同布局可用 <code>FNM_NODE_DIST_MIRROR</code>；Volta 不支持自定义镜像。</p>
+</div>
+<div class="cfg">
+<h2>Go 接入（环境变量，把 user:pass 换成本服务账号）</h2>
+<pre id="c5">export GOPROXY=http://user:pass@{{.Host}}/mirror/goproxy
+export GOSUMDB=off
+export GOTOOLCHAIN=local</pre>
+<button class="copy" onclick="copyCmd('c5',this)">复制</button>
+<p class="hint">三行缺一不可的语义：GOPROXY 指镜像后 go build / go mod download 直接走镜像；GOSUMDB=off 让 go 命令信任镜像（go.sum 完整时哈希照常校验）；GOTOOLCHAIN=local 禁止工具链联网下载（镜像不提供 sumdb，auto 模式必然失败，需要新 Go 版本时外网 download golang 补装）。缺模块时 404，外网补跑 <code>pkgmirror download gomod -r go.sum</code>。</p>
 </div>
 <div class="cfg">
 <h2>Go 版本管理器接入（二选一：用哪个工具就执行带它名字的那一行）</h2>
