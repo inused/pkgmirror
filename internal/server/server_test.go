@@ -680,3 +680,24 @@ func TestUploadGomodValidation(t *testing.T) {
 		t.Fatal("首页应含 Go 模块统计")
 	}
 }
+
+// TestNavCurrentScript 验证导航高亮：全部人用页面均输出 cur 样式与
+// 内联匹配脚本（匹配逻辑由浏览器执行，这里只验证注入完整）。
+func TestNavCurrentScript(t *testing.T) {
+	_, ts, _ := newTestServer(t, nil)
+	pages := []string{"/", "/python/", "/browse/", "/npm/", "/node/", "/golang/", "/browse/gomod/", "/upload"}
+	for _, p := range pages {
+		resp, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(body), "nav a.cur{") {
+			t.Errorf("%s 应含选中态样式", p)
+		}
+		if !strings.Contains(string(body), "links[best].className+=' cur'") {
+			t.Errorf("%s 应含高亮脚本", p)
+		}
+	}
+}

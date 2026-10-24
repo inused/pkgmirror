@@ -42,6 +42,8 @@ h1{margin:0 0 .4rem;font-size:1.5rem}
 nav{background:#fff;border:1px solid #e1e4e8;border-radius:8px;padding:.5rem .75rem;margin-bottom:1.5rem}
 nav a{color:#0969da;text-decoration:none;padding:.35rem .7rem;border-radius:6px;display:inline-block}
 nav a:hover{background:#eaf2fc}
+nav a.cur{background:#0969da;color:#fff}
+nav a.cur:hover{background:#0860c4;color:#fff}
 nav b{color:#57606a;font-size:.95rem;padding:.35rem .7rem;display:inline-block}
 nav .cut{border-left:1px solid #e1e4e8;margin-left:.55rem}
 table{background:#fff;border:1px solid #e1e4e8;border-radius:8px;border-collapse:separate;border-spacing:0;width:100%;margin:1rem 0}
@@ -77,11 +79,38 @@ button.delbtn{background:#fff;border:1px solid #d0d7de;color:#cf222e;border-radi
 button.delbtn:hover{background:#cf222e;border-color:#cf222e;color:#fff}
 </style>`
 
+// navCurScript 高亮当前页对应的导航链接（cur 类）。
+//
+// 匹配规则：当前路径与各链接 href 统一补尾斜杠后做前缀比较，取最长的
+// 命中者（/browse/gomod/x 同时命中 /browse/ 与 /browse/gomod/，取长者）；
+// 首页仅在路径恰为 / 时命中。npm 包的人用浏览页是 /browse/npm/... 而
+// 导航入口 href 是 /npm/（registry 协议根），先做别名归一再匹配。
+// className 追加而非覆盖，保留上传链接的 cut 分隔线类。脚本紧跟 nav
+// 之后执行，无需 DOM 就绪钩子；无 JS 环境仅无高亮，不影响导航。
+const navCurScript = `<script>
+(function(){
+  var links=document.querySelectorAll('nav a'),p=location.pathname;
+  if(p.charAt(p.length-1)!=='/')p+='/';
+  p=p.replace(/^\/browse\/npm\//,'/npm/');
+  var best=-1,bestLen=0;
+  for(var i=0;i<links.length;i++){
+    var h=links[i].getAttribute('href');
+    if(h.charAt(h.length-1)!=='/')h+='/';
+    if((h==='/'&&p==='/')||(h!=='/'&&p.indexOf(h)===0)){
+      if(h.length>bestLen){best=i;bestLen=h.length}
+    }
+  }
+  if(best>=0)links[best].className+=' cur';
+})();
+</script>`
+
 // navHead 是人用页面的容器开头与导航条，各页面以 </div></body></html> 收尾。
 // 导航按编程语言分组：语言本体在前、包仓库在后；组名（b）与独立入口
-// （上传）带 cut 类，左侧一道细竖线（颜色同页面边框灰）作组间分隔。
+// （上传）带 cut 类，左侧一道细竖线（颜色同页面边框灰）作组间分隔；
+// 末尾内嵌当前页高亮脚本（见 navCurScript）。
 const navHead = `<div class="container">
-<nav><a href="/">首页</a><b class="cut">Python</b><a href="/python/">安装包</a><a href="/browse/">PyPI 包</a><b class="cut">Node.js</b><a href="/node/">安装包</a><a href="/npm/">npm 包</a><b class="cut">Go</b><a href="/golang/">安装包</a><a href="/browse/gomod/">Go 模块</a><a class="cut" href="/upload">上传</a></nav>`
+<nav><a href="/">首页</a><b class="cut">Python</b><a href="/python/">安装包</a><a href="/browse/">PyPI 包</a><b class="cut">Node.js</b><a href="/node/">安装包</a><a href="/npm/">npm 包</a><b class="cut">Go</b><a href="/golang/">安装包</a><a href="/browse/gomod/">Go 模块</a><a class="cut" href="/upload">上传</a></nav>
+` + navCurScript
 
 // copyScript 是配置块的复制按钮脚本；浏览器不支持时退化为提示手动复制。
 const copyScript = `<script>
