@@ -77,6 +77,10 @@ button[type=submit]:hover{background:#1a7f37}
 form.delform{display:inline;background:none;border:none;padding:0;margin:0}
 button.delbtn{background:#fff;border:1px solid #d0d7de;color:#cf222e;border-radius:6px;padding:.15rem .6rem;font-size:.82rem;margin:0;cursor:pointer}
 button.delbtn:hover{background:#cf222e;border-color:#cf222e;color:#fff}
+button.delmain{background:#cf222e;color:#fff;border:1px solid #cf222e;border-radius:6px;padding:.35rem 1rem;font-size:.9rem;margin:0 0 0 .8rem;vertical-align:middle;cursor:pointer}
+button.delmain:hover{background:#a40e26;border-color:#a40e26}
+a.cancelbtn{background:#fff;border:1px solid #d0d7de;color:#57606a;border-radius:6px;padding:.3rem .9rem;font-size:1rem;margin-left:.8rem;text-decoration:none;vertical-align:middle}
+a.cancelbtn:hover{background:#f6f8fa;color:#24292f}
 </style>`
 
 // navCurScript 高亮当前页对应的导航链接（cur 类）。
@@ -240,7 +244,7 @@ var browseTpl = template.Must(template.New("browse").Funcs(tmplFuncs).Parse(`<!D
 uv：<code>export UV_INDEX_URL=http://user:pass@{{.Host}}/mirror/simple</code></div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤包名，如 req" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
 <table><thead><tr><th>包名</th><th>文件数</th><th>总大小</th><th>操作</th></tr></thead><tbody>
-{{range .Rows}}<tr><td><a href="/browse/pypi/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除包 {{.Name}}（全部版本文件）？')"><input type="hidden" name="type" value="pypi"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
+{{range .Rows}}<tr><td><a href="/browse/pypi/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform"><input type="hidden" name="type" value="pypi"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="dryRun" value="1"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无包。请先执行 <code>pkgmirror download pypi</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -261,7 +265,7 @@ var pythonTpl = template.Must(template.New("python").Funcs(tmplFuncs).Parse(`<!D
 <div class="cfgbar">uv：<code>export UV_PYTHON_INSTALL_MIRROR=http://user:pass@{{.Host}}/mirror/python</code></div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤，如 3.12 或 win" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
 <table><thead><tr><th>构建标签</th><th>Python 版本</th><th>文件</th><th>大小</th><th>操作</th></tr></thead><tbody>
-{{range .Rows}}<tr><td>{{.Tag}}</td><td>{{.Version}}</td><td><a href="/mirror/python/{{.Tag}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除 Python {{.Version}} 安装包（该版本全部平台文件）？')"><input type="hidden" name="type" value="python"><input type="hidden" name="name" value="{{.Version}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
+{{range .Rows}}<tr><td>{{.Tag}}</td><td>{{.Version}}</td><td><a href="/mirror/python/{{.Tag}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform"><input type="hidden" name="type" value="python"><input type="hidden" name="name" value="{{.Filename}}"><input type="hidden" name="dryRun" value="1"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Python 安装包。请先执行 <code>pkgmirror download python x.y</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -280,7 +284,7 @@ var npmBrowseTpl = template.Must(template.New("npmBrowse").Funcs(tmplFuncs).Pars
 <div class="cfgbar">npm：<code>npm config set registry http://{{.Host}}/mirror/npm/</code>（认证与 yarn 接入见首页）</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤包名，如 lodash" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
 <table><thead><tr><th>包名</th><th>文件数</th><th>总大小</th><th>操作</th></tr></thead><tbody>
-{{range .Rows}}<tr><td><a href="/browse/npm/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除包 {{.Name}}（全部版本文件）？')"><input type="hidden" name="type" value="npm"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
+{{range .Rows}}<tr><td><a href="/browse/npm/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform"><input type="hidden" name="type" value="npm"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="dryRun" value="1"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 npm 包。请先执行 <code>pkgmirror download npm &lt;包名&gt;</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -307,7 +311,7 @@ nvm-windows：<code>nvm node_mirror http://{{.Host}}/mirror/node/</code>（执�
 四选一（用哪个工具执行对应一条）；nvm-windows / mise 的凭据限制与 fnm、Volta 情况见首页。</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤，如 22 或 win" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
 <table><thead><tr><th>版本</th><th>文件</th><th>大小</th><th>操作</th></tr></thead><tbody>
-{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/mirror/node/{{.Version}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除 Node {{.Version}}（该版本全部文件）？')"><input type="hidden" name="type" value="node"><input type="hidden" name="name" value="{{.Version}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
+{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/mirror/node/{{.Version}}/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td>{{if ne .Filename "SHASUMS256.txt"}}<form method="post" action="/api/delete" class="delform"><input type="hidden" name="type" value="node"><input type="hidden" name="name" value="{{.Filename}}"><input type="hidden" name="dryRun" value="1"><button type="submit" class="delbtn">删除</button></form>{{end}}</td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Node 安装包。请先执行 <code>pkgmirror download node &lt;版本&gt;</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -336,7 +340,7 @@ asdf-golang：<code>export GO_DOWNLOAD_MIRROR=http://user:pass@{{.Host}}/mirror/
 gvm 与 golang.org/dl 辅助命令不支持自定义镜像，从下表手工下载解压。</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤，如 1.23 或 linux" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
 <table><thead><tr><th>版本</th><th>文件</th><th>大小</th><th>操作</th></tr></thead><tbody>
-{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/mirror/golang/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除 Go {{.Version}}（该版本全部平台归档）？')"><input type="hidden" name="type" value="golang"><input type="hidden" name="name" value="{{.Version}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
+{{range .Rows}}<tr><td>{{.Version}}</td><td><a href="/mirror/golang/{{.Filename}}">{{.Filename}}</a></td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform"><input type="hidden" name="type" value="golang"><input type="hidden" name="name" value="{{.Filename}}"><input type="hidden" name="dryRun" value="1"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Go 安装包。请先执行 <code>pkgmirror download golang &lt;版本&gt;</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -355,7 +359,7 @@ var gomodBrowseTpl = template.Must(template.New("gomodBrowse").Funcs(tmplFuncs).
 <div class="cfgbar">Go 命令：<code>export GOPROXY=http://user:pass@{{.Host}}/mirror/goproxy GOSUMDB=off GOTOOLCHAIN=local</code>（完整接入说明见首页）</div>
 {{if .Rows}}<div class="filterbar"><input type="text" id="pkg-filter" placeholder="输入过滤模块路径，如 cobra" autocomplete="off"><span id="pkg-filter-hint" class="hint"></span></div>
 <table><thead><tr><th>模块路径</th><th>文件数</th><th>总大小</th><th>操作</th></tr></thead><tbody>
-{{range .Rows}}<tr><td><a href="/browse/gomod/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform" onsubmit="return confirm('确认删除模块 {{.Name}}（全部版本三件套）？')"><input type="hidden" name="type" value="gomod"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
+{{range .Rows}}<tr><td><a href="/browse/gomod/{{.Name}}/">{{.Name}}</a></td><td>{{.Count}}</td><td>{{humanSize .Size}}</td><td><form method="post" action="/api/delete" class="delform"><input type="hidden" name="type" value="gomod"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="dryRun" value="1"><button type="submit" class="delbtn">删除</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="hint">暂无 Go 模块。请先执行 <code>pkgmirror download gomod -r go.sum</code> 下载并上传。</p>{{end}}
 </div>` + filterScript + `
 </body></html>`))
@@ -375,6 +379,36 @@ var gomod404Tpl = template.Must(template.New("gomod404").Funcs(tmplFuncs).Parse(
 <h1>资源未同步</h1>
 <p>请求的 Go 模块资源 <code>{{.Path}}</code> 不在本镜像中（404 也会让 go 命令回退或报错，不影响协议兼容）。</p>
 <p>请先在外网执行 <code>pkgmirror download gomod -r go.sum</code>（或命令行 <code>模块@版本</code> 补单个）下载对应文件，再用 <code>pkgmirror upload</code> 上传到本服务。</p>
+</div></body></html>`))
+
+// deletePreviewTpl 是删除预览页（表单 dryRun 路径渲染）。每个清单区块
+// 是一个独立 form：标题行右侧放本区块的执行按钮（直接删除不带 deps，
+// 级联删除带 deps=1，标准表单提交无脚本），按钮与它将删除的清单同处
+// 一目了然；无扩展内容时不渲染级联区块（对应按钮自然不存在）。取消
+// 按钮在页面标题旁，样式为普通按钮。
+var deletePreviewTpl = template.Must(template.New("deletePreview").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>删除预览 - pkgmirror</title>` + pageCSS + `</head><body>
+` + navHead + `
+<h1>删除预览 <a class="cancelbtn" href="{{.Back}}">取消</a></h1>
+<p class="sub">{{.Type}} {{.Name}}。级联依据包内元数据实时推导：依赖类型只删不再被其他包引用的传递依赖，安装包扩展为整个版本组。</p>
+<form method="post" action="/api/delete">
+<input type="hidden" name="type" value="{{.Type}}">
+<input type="hidden" name="name" value="{{.Name}}">
+<h2>删除目标 <button type="submit" class="delmain">{{.BtnSelf}}</button></h2>
+<table><thead><tr><th>名称</th><th>文件数</th><th>大小</th></tr></thead><tbody>
+{{range .Targets}}<tr><td>{{.Name}}</td><td>{{len .Files}}</td><td>{{humanSize .Size}}</td></tr>{{end}}
+</tbody></table>
+</form>
+{{if .Cascades}}<form method="post" action="/api/delete">
+<input type="hidden" name="type" value="{{.Type}}">
+<input type="hidden" name="name" value="{{.Name}}">
+<input type="hidden" name="deps" value="1">
+<h2>{{.CascadeTitle}} <button type="submit" class="delmain">{{.BtnFull}}</button></h2>
+<table><thead><tr><th>名称</th><th>文件数</th><th>大小</th></tr></thead><tbody>
+{{range .Cascades}}<tr><td>{{.Name}}</td><td>{{len .Files}}</td><td>{{humanSize .Size}}</td></tr>{{end}}
+</tbody></table>
+<p class="hint">级联部分：{{.CascadeCount}} 个文件，{{humanSize .CascadeSize}}；两口径合计：{{.TotalCount}} 个文件，{{humanSize .TotalSize}}</p>
+</form>
+{{else}}<p class="hint">无扩展内容：依赖均被其他包引用或未镜像，或该文件已构成完整版本组。</p>{{end}}
 </div></body></html>`))
 
 var uploadTpl = template.Must(template.New("upload").Funcs(tmplFuncs).Parse(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>上传 - pkgmirror</title>` + pageCSS + `</head><body>

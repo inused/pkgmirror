@@ -363,23 +363,27 @@ func usageUpload() {
 func usageDelete() {
 	fmt.Print(`用法:
   pkgmirror delete <pypi|npm|gomod> <包名|模块路径> [--deps] [选项]
-  pkgmirror delete <python|node|golang> <版本> [选项]
+  pkgmirror delete <python|node|golang> <版本|归档文件名> [--deps] [选项]
 
 删除服务端上已镜像的内容。先打印要删的清单，确认后才执行（-y 跳过确认）。
-第一行删包和模块（按名字），第二行删安装包（按版本）。
+第一行删包和模块（按名字），第二行删安装包（按版本或单个归档文件名）。
 
 删除单位:
   pypi 包名            整个包目录（全部版本的文件）
   npm 包名             整个包目录（带 @scope/ 前缀的要写全）
   gomod 模块路径       整个模块（@v 下全部版本的三个文件）
-  python 版本          该 Python 版本全部平台的安装包（3.12.15 精确；3.12 匹配 3.12.*）
-  node 版本            该版本目录（v22.14.0 精确；v22 匹配 v22.*）
-  golang 版本          该版本全部平台的压缩包（1.23.4 精确；1.23 匹配 go1.23.*）
+  python 版本/文件名   版本口径删该版本全部平台安装包（3.12.15 精确；3.12 匹配 3.12.*）；
+                       文件名口径只删这一个归档及伴随 .sha256
+  node 版本/文件名     版本口径删该版本目录（v22.14.0 精确；v22 匹配 v22.*）；
+                       文件名口径只删这一个归档（SHASUMS256.txt 在该版本归档
+                       删光时才一并删除，官方文件不改写）
+  golang 版本/文件名   版本口径删该版本全部平台归档（1.23.4 精确；1.23 匹配 go1.23.*）；
+                       文件名口径只删这一个归档及伴随 .sha256
 
-  --deps               连依赖一起删：删掉目标后，只被它（直接或间接）依赖、
-                       镜像里没有别人在用的包一并删除。
-                       依赖关系从包内元数据实时推导；安装包类型没有依赖概念，
-                       加这个选项会报错
+  --deps               连带删除：pypi/npm/gomod 删掉目标后，只被它（直接或
+                       间接）依赖、镜像里没有别人在用的包一并删除（依赖关系
+                       从包内元数据实时推导）；安装包仅在按文件名删除时有效
+                       （扩展为整个版本组），按版本删除本身已是整组，会报错
   -y, --yes            跳过确认直接删（写脚本用）
 
   -s, --server URL     服务端地址，如 http://user:pass@host:port，
@@ -392,6 +396,7 @@ func usageDelete() {
   pkgmirror delete npm lodash --deps -s http://host:19999 --user user --pass pass
   pkgmirror delete gomod github.com/spf13/cobra --deps -s http://host:19999
   pkgmirror delete python 3.12 -y -s http://host:19999
+  pkgmirror delete node node-v22.14.0-linux-x64.tar.xz --deps -s http://host:19999
 `)
 }
 
@@ -802,9 +807,7 @@ func runDelete(args []string) error {
 	if *serverURL == "" {
 		return fmt.Errorf("必须用 --server 指定服务端地址，如 http://user:pass@host:port")
 	}
-	if *deps && (typ == "python" || typ == "node" || typ == "golang") {
-		return fmt.Errorf("%s 安装包无依赖概念，不支持 --deps", typ)
-	}
+	// --deps 对安装包版本口径的拒绝由服务端统一判定（文件名口径合法）
 	return client.RunDelete(client.DeleteOptions{
 		Type:   typ,
 		Name:   fs.Arg(0),

@@ -413,7 +413,8 @@ func TestDeleteFormRedirect(t *testing.T) {
 	form := url.Values{"type": {"pypi"}, "name": {"six"}}
 	hr, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/delete", strings.NewReader(form.Encode()))
 	hr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	hr.Header.Set("Referer", ts.URL+"/browse/pypi/")
+	// 模拟从预览页提交：浏览器地址栏停在 /api/delete，Referer 即本接口
+	hr.Header.Set("Referer", ts.URL+"/api/delete")
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(hr)
 	if err != nil {
@@ -424,15 +425,21 @@ func TestDeleteFormRedirect(t *testing.T) {
 		t.Fatalf("表单删除应 303, 得到 %d", resp.StatusCode)
 	}
 	loc := resp.Header.Get("Location")
-	// http.Redirect 可能补全为绝对 URL，按包含关系断言
+	// 回跳固定为该类型列表页（不信任 Referer），http.Redirect 可能补全
+	// 为绝对 URL，按包含关系断言
 	if !strings.Contains(loc, "/browse/pypi/?msg=") {
-		t.Errorf("应重定向回 /browse/ 带 msg, 得到 %q", loc)
+		t.Errorf("应重定向回 /browse/pypi/ 带 msg, 得到 %q", loc)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("表单删除应已落盘删除")
 	}
-	// 列表页显示结果提示（请求重定向目标，msg 经 Query 解码回中文）
-	page, _ := http.Get(loc)
+	// 列表页显示结果提示（请求重定向目标，msg 经 Query 解码回中文）；
+	// POST 303 的 Location 是相对路径（浏览器合法处理），测试侧拼基准地址
+	target := loc
+	if !strings.HasPrefix(target, "http") {
+		target = ts.URL + target
+	}
+	page, _ := http.Get(target)
 	body, _ := io.ReadAll(page.Body)
 	page.Body.Close()
 	if !strings.Contains(string(body), "已删除") {
@@ -451,6 +458,7 @@ func TestDeletePageButtons(t *testing.T) {
 	os.WriteFile(filepath.Join(pyDir, "cpython-3.12.1+20250317-x86_64-unknown-linux-gnu-install_only.tar.gz"), []byte("d"), 0o644)
 	writeNpmPkg(t, root, "lodash", map[string][]string{"4.17.21": nil})
 	os.MkdirAll(filepath.Join(root, "node", "v22.14.0"), 0o755)
+	os.WriteFile(filepath.Join(root, "node", "v22.14.0", "node-v22.14.0-linux-x64.tar.xz"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(root, "node", "v22.14.0", "SHASUMS256.txt"), []byte("s"), 0o644)
 	os.WriteFile(filepath.Join(root, "golang", "go1.23.4.linux-amd64.tar.gz"), []byte("g"), 0o644)
 	writeGoModule(t, root, "github.com/spf13/cobra")
@@ -482,4 +490,230 @@ func reflectEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// postDeleteForm 以 urlencoded 表单调用删除接口（网页路径），不跟随重定向。
+func postDeleteForm(t *testing.T, tsURL string, vals url.Values) *http.Response {
+	t.Helper()
+	hr, _ := http.NewRequest(http.MethodPost, tsURL+"/api/delete", strings.NewReader(vals.Encode()))
+	hr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(hr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// TestDeletePreviewPage 覆盖表单 dryRun 路径：渲染预览页（含目标、级联
+// 清单与两个执行按钮），不落盘删除。
+func TestDeletePreviewPage(t *testing.T) {
+	_, ts, root := newTestServer(t, nil)
+	for _, name := range []string{"requests", "idna"} {
+		os.MkdirAll(filepath.Join(root, "pypi", name), 0o755)
+	}
+	writeWheel(t, filepath.Join(root, "pypi", "requests", "requests-2.0-py3-none-any.whl"), "idna>=2.5")
+	writeWheel(t, filepath.Join(root, "pypi", "idna", "idna-3.0-py3-none-any.whl"))
+
+	resp := postDeleteForm(t, ts.URL, url.Values{"type": {"pypi"}, "name": {"requests"}, "dryRun": {"1"}})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("预览应 200, 得到 %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	// 级联含 idna 的 wheel 与建图时生成的 .sha256 缓存（fileSHA256 惰性写回）；
+	// 取消为标题旁按钮，执行按钮在两个清单区块的标题行内
+	for _, want := range []string{
+		"删除预览", "requests", "idna",
+		`<h1>删除预览 <a class="cancelbtn"`,
+		"直接删除（1 个文件）", "级联删除（3 个文件）",
+		`<h2>删除目标 <button type="submit" class="delmain">直接删除（1 个文件）</button></h2>`,
+		`name="deps" value="1"`,
+	} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("预览页缺 %q", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "pypi", "requests")); err != nil {
+		t.Fatalf("预览不应删除: %v", err)
+	}
+
+	// 目标不存在 → 错误页（非预览页）
+	resp = postDeleteForm(t, ts.URL, url.Values{"type": {"pypi"}, "name": {"nope"}, "dryRun": {"1"}})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("缺失目标应 404, 得到 %d", resp.StatusCode)
+	}
+}
+
+// TestDeletePreviewExecute 覆盖预览页两个执行按钮：deps=1 级联删除，
+// 不带 deps 只删自己。
+func TestDeletePreviewExecute(t *testing.T) {
+	_, ts, root := newTestServer(t, nil)
+	for _, name := range []string{"requests", "idna", "urllib3"} {
+		os.MkdirAll(filepath.Join(root, "pypi", name), 0o755)
+	}
+	writeWheel(t, filepath.Join(root, "pypi", "requests", "requests-2.0-py3-none-any.whl"), "idna>=2.5", "urllib3<3")
+	writeWheel(t, filepath.Join(root, "pypi", "idna", "idna-3.0-py3-none-any.whl"))
+	writeWheel(t, filepath.Join(root, "pypi", "urllib3", "urllib3-2.0-py3-none-any.whl"))
+
+	// 只删自己（不带 deps）：requests 删，idna/urllib3 保留
+	resp := postDeleteForm(t, ts.URL, url.Values{"type": {"pypi"}, "name": {"requests"}})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("只删自己应 303, 得到 %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(root, "pypi", "idna")); err != nil {
+		t.Fatalf("只删自己不应删依赖: %v", err)
+	}
+
+	// 重新造目标后走级联按钮（deps=1）：目标与独占依赖一并删
+	os.MkdirAll(filepath.Join(root, "pypi", "requests"), 0o755)
+	writeWheel(t, filepath.Join(root, "pypi", "requests", "requests-2.0-py3-none-any.whl"), "idna>=2.5")
+	resp = postDeleteForm(t, ts.URL, url.Values{"type": {"pypi"}, "name": {"requests"}, "deps": {"1"}})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("级联删除应 303, 得到 %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(root, "pypi", "idna")); !os.IsNotExist(err) {
+		t.Error("级联按钮应删除独占依赖 idna")
+	}
+	if _, err := os.Stat(filepath.Join(root, "pypi", "urllib3")); err != nil {
+		t.Errorf("urllib3 不应受影响: %v", err)
+	}
+}
+
+// TestDeleteListEntryField 验证六类列表页按钮均走 dryRun 预览入口，
+// 依赖型传包名、安装包传行级归档文件名。
+func TestDeleteListEntryField(t *testing.T) {
+	_, ts, root := newTestServer(t, nil)
+	os.MkdirAll(filepath.Join(root, "pypi", "six"), 0o755)
+	os.WriteFile(filepath.Join(root, "pypi", "six", "six-1.0-py3-none-any.whl"), []byte("w"), 0o644)
+	writeNpmPkg(t, root, "lodash", map[string][]string{"4.17.21": nil})
+	writeGoModule(t, root, "github.com/spf13/cobra")
+	pyDir := filepath.Join(root, "python", "20250317")
+	os.MkdirAll(pyDir, 0o755)
+	os.WriteFile(filepath.Join(pyDir, "cpython-3.12.1+20250317-x86_64-unknown-linux-gnu-install_only.tar.gz"), []byte("d"), 0o644)
+	nodeDir := filepath.Join(root, "node", "v22.14.0")
+	os.MkdirAll(nodeDir, 0o755)
+	os.WriteFile(filepath.Join(nodeDir, "node-v22.14.0-linux-x64.tar.xz"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(nodeDir, "SHASUMS256.txt"), []byte("s"), 0o644)
+	os.WriteFile(filepath.Join(root, "golang", "go1.23.4.linux-amd64.tar.gz"), []byte("g"), 0o644)
+
+	for _, page := range []string{"/browse/pypi/", "/browse/npm/", "/browse/gomod/"} {
+		resp, _ := http.Get(ts.URL + page)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(body), `name="dryRun" value="1"`) {
+			t.Errorf("%s 删除按钮应走 dryRun 预览入口", page)
+		}
+	}
+	// 安装包三类也走 dryRun 预览入口，目标为行级归档文件名（value 为
+	// 实际文件名而非版本）
+	for _, page := range []string{"/browse/python/", "/browse/node/", "/browse/golang/"} {
+		resp, _ := http.Get(ts.URL + page)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(body), `name="dryRun" value="1"`) {
+			t.Errorf("%s 删除按钮应走 dryRun 预览入口", page)
+		}
+	}
+	if page, _ := http.Get(ts.URL + "/browse/python/"); true {
+		body, _ := io.ReadAll(page.Body)
+		page.Body.Close()
+		// html/template 把文件名中的 + 转义为 &#43;（浏览器提交时自动还原）
+		if !strings.Contains(string(body), `value="cpython-3.12.1&#43;20250317-x86_64-unknown-linux-gnu-install_only.tar.gz"`) {
+			t.Error("python 页预览目标应为行级文件名")
+		}
+	}
+	// node 页 SHASUMS256.txt 行不渲染按钮：dryRun 表单只出现一次
+	if page, _ := http.Get(ts.URL + "/browse/node/"); true {
+		body, _ := io.ReadAll(page.Body)
+		page.Body.Close()
+		if n := strings.Count(string(body), `name="dryRun"`); n != 1 {
+			t.Errorf("node 页删除按钮应为 1 个（SHASUMS256.txt 行排除）, 得到 %d", n)
+		}
+	}
+}
+
+// TestDeleteInstallerFileModes 覆盖安装包文件名形态：单文件删除（含伴随
+// .sha256 与 node SHASUMS 共享规则）与 --deps 扩展为整版本组。
+func TestDeleteInstallerFileModes(t *testing.T) {
+	_, ts, root := newTestServer(t, nil)
+	// python：同版本两个平台文件 + 伴随 .sha256
+	pyDir := filepath.Join(root, "python", "20250317")
+	os.MkdirAll(pyDir, 0o755)
+	pyMain := "cpython-3.12.1+20250317-x86_64-unknown-linux-gnu-install_only.tar.gz"
+	pyOther := "cpython-3.12.1+20250317-aarch64-apple-darwin-install_only.tar.gz"
+	os.WriteFile(filepath.Join(pyDir, pyMain), []byte("a"), 0o644)
+	os.WriteFile(filepath.Join(pyDir, pyMain+".sha256"), []byte("s"), 0o644)
+	os.WriteFile(filepath.Join(pyDir, pyOther), []byte("b"), 0o644)
+
+	// 单删主文件：主文件 + .sha256 删，另一平台保留
+	result, resp := postDeleteJSON(t, ts.URL, deleteRequest{Type: "python", Name: pyMain, DryRun: true})
+	if resp.StatusCode != http.StatusOK || len(result.Targets) != 1 || len(result.Targets[0].Files) != 2 {
+		t.Fatalf("python 单文件预览失败: %d %+v", resp.StatusCode, result.Targets)
+	}
+	// --deps 扩展为整组：差集含另一平台
+	result, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "python", Name: pyMain, Deps: true, DryRun: true})
+	if resp.StatusCode != http.StatusOK || len(result.Cascades) != 1 || len(result.Cascades[0].Files) != 1 {
+		t.Fatalf("python 整组预览失败: %d cascades=%+v", resp.StatusCode, result.Cascades)
+	}
+	if _, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "python", Name: pyMain}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("python 单删失败: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(pyDir, pyMain)); !os.IsNotExist(err) {
+		t.Error("主文件应删除")
+	}
+	if _, err := os.Stat(filepath.Join(pyDir, pyOther)); err != nil {
+		t.Errorf("另一平台文件应保留: %v", err)
+	}
+
+	// node：两归档 + SHASUMS；删一个归档时 SHASUMS 保留
+	nodeDir := filepath.Join(root, "node", "v22.14.0")
+	os.MkdirAll(nodeDir, 0o755)
+	nMain := "node-v22.14.0-linux-x64.tar.xz"
+	nOther := "node-v22.14.0-darwin-arm64.tar.xz"
+	os.WriteFile(filepath.Join(nodeDir, nMain), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(nodeDir, nOther), []byte("y"), 0o644)
+	os.WriteFile(filepath.Join(nodeDir, "SHASUMS256.txt"), []byte("s"), 0o644)
+	if _, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "node", Name: nMain}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("node 单删失败: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "SHASUMS256.txt")); err != nil {
+		t.Errorf("还有其他归档时 SHASUMS256.txt 应保留: %v", err)
+	}
+	// 删最后一个归档：SHASUMS256.txt 一并删除，空目录清理
+	if _, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "node", Name: nOther}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("node 末归档删除失败: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(nodeDir); !os.IsNotExist(err) {
+		t.Error("归档清零后 SHASUMS256.txt 与空目录应一并删除")
+	}
+
+	// golang：单归档 + .sha256，--deps 扩展整组
+	os.WriteFile(filepath.Join(root, "golang", "go1.23.4.linux-amd64.tar.gz"), []byte("g1"), 0o644)
+	os.WriteFile(filepath.Join(root, "golang", "go1.23.4.linux-amd64.tar.gz.sha256"), []byte("s1"), 0o644)
+	os.WriteFile(filepath.Join(root, "golang", "go1.23.4.src.tar.gz"), []byte("g2"), 0o644)
+	result, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "golang", Name: "go1.23.4.linux-amd64.tar.gz", Deps: true, DryRun: true})
+	if resp.StatusCode != http.StatusOK || len(result.Targets) != 1 || len(result.Targets[0].Files) != 2 || len(result.Cascades[0].Files) != 1 {
+		t.Fatalf("golang 整组预览失败: %d %+v", resp.StatusCode, result)
+	}
+	if _, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "golang", Name: "go1.23.4.linux-amd64.tar.gz", Deps: true}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("golang 整组删除失败: %d", resp.StatusCode)
+	}
+	left, _ := os.ReadDir(filepath.Join(root, "golang"))
+	if len(left) != 0 {
+		t.Errorf("golang 整组应全删, 剩 %d 项", len(left))
+	}
+
+	// SHASUMS256.txt 不可作为删除目标；版本口径 + deps 报错
+	_, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "node", Name: "SHASUMS256.txt"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("SHASUMS256.txt 应拒绝删除, 得到 %d", resp.StatusCode)
+	}
+	_, resp = postDeleteJSON(t, ts.URL, deleteRequest{Type: "python", Name: "3.12", Deps: true})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("版本口径 + deps 应 400, 得到 %d", resp.StatusCode)
+	}
 }
