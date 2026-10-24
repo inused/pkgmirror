@@ -1,4 +1,4 @@
-// pkgmirror 是 uv/pip 离线镜像工具：server 子命令提供镜像服务，
+// pkgmirror 是离线包镜像工具（Python / Node.js / Go）：server 子命令提供镜像服务，
 // download 与 upload 子命令完成按需下载与上传。
 //
 // 用法：
@@ -59,75 +59,111 @@ func main() {
 
 // usage 打印顶层帮助：子命令一览与整体使用流程。
 func usage() {
-	fmt.Print(`pkgmirror ` + Version + ` - uv/pip 离线镜像工具
+	fmt.Print(`pkgmirror ` + Version + ` - 离线包镜像工具（Python / Node.js / Go）
 
 用法:
   pkgmirror <server|download|upload|delete> [参数]
-  各层级均支持 -h 查看该层用法
+  任何一层都可以加 -h 查看这一层的用法
 
 子命令:
-  server    启动镜像服务端（pip/uv 安装源、npm registry、文件浏览与上传页面），长期运行
-  download  按需下载 PyPI 包、CPython/Node 安装包与 npm 包（代理/索引/镜像源可配），产出目录供 upload 上传
+  server    启动镜像服务端，长期运行。
+            内网机器从它这里装 Python / Node / Go，以及 pip、npm、go 的包
+  download  在外网机器上按需下载，产出目录拷回内网后用 upload 上传
   upload    把 download 产出的目录上传到服务端
-  delete    删除服务端上的包 / 模块 / 安装包，可选级联删除依赖项
+  delete    删除服务端上已镜像的内容，可以连不再有人用的依赖一起删
 
 整体流程:
-  1. pkgmirror download python 3.12                  下载 Python 安装包
+  1. 外网机下载（按需选类型执行）:
+     pkgmirror download python 3.12                  下载 Python 安装包
      pkgmirror download pypi --python 3.12 six       下载 PyPI 包
-     pkgmirror download npm lodash                   下载 npm 包
      pkgmirror download node 22                      下载 Node 安装包
+     pkgmirror download npm lodash                   下载 npm 包
   2. pkgmirror upload --server http://user:pass@host:port downloads
-  3. 使用方配置（一次即可，之后 uv pip install / uv python install 走镜像）:
-     export UV_INDEX_URL=http://user:pass@host:port/simple
-     export UV_PYTHON_INSTALL_MIRROR=http://user:pass@host:port/python
-     npm 接入与 Node 版本管理器接入见服务端首页
+  3. 内网机器按服务端首页给出的配置接入（配一次即可），
+     之后 uv pip install、uv python install、npm install、go build 都走镜像
 `)
 }
 
-// usageDownload 打印 download 层帮助：三种下载类型概览与公共能力指引。
-// 公共选项实际由 python/pypi/npm 层解析（download 层不直接接受），
+// usageDownload 打印 download 层帮助：下载类型概览与公共能力指引。
+// 公共选项实际由各类型层解析（download 层不直接接受），
 // 因此这里只概述能力并指明语法所在层级，避免帮助与行为不符。
 func usageDownload() {
 	fmt.Print(`用法:
-  pkgmirror download <python|pypi|npm|node|golang|gomod> [参数] [选项]
-  对各下载类型加 -h 查看各自完整的参数与选项语法
+  pkgmirror download <python|pypi|node|npm|golang|gomod> [参数] [选项]
+  对每个类型加 -h 查看它的参数和选项
 
 下载类型:
-  python  下载 CPython 安装包（供 uv python install 使用）；版本为位置参数（如 3.12 或 3.12.4），支持按操作系统与架构过滤，--all 可下载全部历史补丁版
-  pypi    下载 PyPI 包，自动解析全部依赖；包名为位置参数（如 six 或 six==1.17.0），裸包名自动取兼容目标 Python 的最新版，全部写成 包名==版本 时无需 uv 直接下载
-  npm     下载 npm 包，自动解析全部依赖（含 scoped 包）；包名为位置参数（如 lodash 或 lodash@^4），-r 可给 package.json 或现成的 package-lock.json（后者无需 npm）
-  node    下载 Node.js 官方可移植归档（内网解压配 PATH 即用，版本管理器可直接从镜像安装）；版本为位置参数（如 22 或 22.11.0），--lts 追加当前最新 LTS
-  golang  下载 Go 官方发行归档（内网解压配 PATH 即用，mise / asdf-golang 可直接从镜像安装）；版本为位置参数（如 1.23 或 1.23.4），默认只下主流平台，可显式指定任意官方平台
-  gomod   下载 Go 模块（.mod/.zip/.info 三件套）供内网 GOPROXY 使用；-r 指定项目 go.sum 即得精确闭包，命令行给裸模块名自动取最新稳定版并按 .mod 递归展开依赖，均无需外部工具
+  python  下载 CPython 安装包，给内网 uv python install 用。
+          版本直接写在命令后面（如 3.12 或 3.12.4），可按操作系统和架构筛；
+          --all 把该系列的历史补丁版全部下载
+  pypi    下载 PyPI 包，自动带上全部依赖。
+          包名直接写在命令后面（如 six 或 six==1.17.0）；
+          只写包名时自动选兼容目标 Python 的最新版；
+          全部写成 包名==版本 时不依赖 uv
+  node    下载 Node.js 官方压缩包，内网解压配好 PATH 即可用，
+          版本管理器也能从镜像装。版本直接写在命令后面（如 22 或 22.11.0）；
+          --lts 下载当前最新 LTS
+  npm     下载 npm 包，自动带上全部依赖（@scope/ 开头的包也支持）。
+          包名直接写在命令后面（如 lodash 或 lodash@^4）；
+          -r 可直接给 package.json 或现成的 package-lock.json
+  golang  下载 Go 官方发行压缩包，内网解压配好 PATH 即可用，
+          mise / asdf-golang 也能从镜像装。
+          版本直接写在命令后面（如 1.23 或 1.23.4）；
+          默认只下主流平台，可指定任意官方平台
+  gomod   下载 Go 模块（.mod / .zip / .info 三个文件），给内网 GOPROXY 用。
+          -r 指定项目 go.sum 即可下载它记录的全部模块，无需其他工具；
+          直接给模块名时取最新稳定版，并按 .mod 里的 require 一层层带出全部依赖
 
-三类下载共有的能力（选项写在资源类型之后，长短参数与语法见各自 -h）:
-  HTTP 代理（--proxy，或 HTTP_PROXY/HTTPS_PROXY 环境变量）、
-  PyPI 索引切换（--index-url，或 UV_INDEX_URL/PIP_INDEX_URL/pip.conf）、
-  npm registry 切换（--registry，npm 层使用）、
-  Node dist 源切换（--dist-url，或 NODE_DIST_URL 环境变量，node 层使用）、
-  Go 归档源切换（--dist-url，或 GOLANG_DIST_URL 环境变量，golang 层使用）、
-  module proxy 源切换（--goproxy，或 GOPROXY 环境变量，gomod 层使用）、
-  GitHub 反代（--github-prefix）、客户端配置文件（--config，默认 client.toml）、
-  输出目录（-o，默认固定 downloads/，重复执行自动增量合并清单）
+所有类型共有的选项（写在类型后面，完整语法见各自 -h）:
+  --proxy URL           HTTP 代理；不指定时用 HTTP_PROXY / HTTPS_PROXY 环境变量
+  -i, --index-url URL   PyPI 索引地址（pypi 层）；
+                        也可用 UV_INDEX_URL / PIP_INDEX_URL 环境变量或 pip.conf
+  --dist-url URL        下载源地址：node 层用（或 NODE_DIST_URL 环境变量）、
+                        golang 层用（或 GOLANG_DIST_URL 环境变量）
+  -R, --registry URL    npm registry 地址（npm 层；或 NPM_CONFIG_REGISTRY）
+  --goproxy URL         Go 模块代理地址（gomod 层；或 GOPROXY 环境变量）
+  --github-prefix P     GitHub 反代前缀（CPython 安装包与 uv 元数据托管在 GitHub）
+  -c, --config FILE     客户端配置文件，
+                        默认找当前目录和二进制目录下的 client.toml，
+                        模板见 resources/client.example.toml
+  -o DIR                下载产出目录，默认当前目录下的 downloads/；
+                        重复执行不重下已有文件，清单自动合并
 `)
 }
 
 // usageDownloadNpm 打印 download npm 层帮助。
 func usageDownloadNpm() {
 	fmt.Print(`用法:
-  pkgmirror download npm <包名[@版本range]>... [选项]
+  pkgmirror download npm <包名[@版本]>... [选项]
 
-下载 npm 包及全部传递依赖（含 scoped 包），内网 npm/pnpm/yarn 配好 registry 后均可安装（接入方式见服务端首页）。
+下载 npm 包和它的全部依赖（包括依赖的依赖，@scope/ 开头的包也支持）。
+内网 npm / pnpm / yarn 配好 registry 后就能安装，接入配置见服务端首页。
 
 参数与选项:
-  包名                 一个或多个，如 lodash、lodash@4、lodash@^4、@babel/core@^7；裸包名由 npm 取最新版
-  -r FILE              package.json（依赖全量收 dependencies + devDependencies + optionalDependencies）或现成的 package-lock.json（按内容识别，直接解析，无需本地 npm；与命令行包名互斥）
-  -R, --registry URL   npm registry；默认依次取 client.toml、NPM_CONFIG_REGISTRY、官方源
-  -p, --platform LIST  按操作系统过滤平台二进制包：linux,windows,darwin；默认全部
-  --arch LIST          按架构过滤平台二进制包：x86_64,aarch64；默认全部
-  --node LIST          目标 Node.js 版本（如 18 或 18.20.1），校验各包的 engines.node；18 按 18.0.0 保守校验；只校验不选版（npm 无法按目标 node 解析，不兼容时报错人工调整）
+  包名                 一个或多个，写法有三种：
+                         lodash        取最新版
+                         lodash@4      取 4 这个大版本的最新版
+                         lodash@^4     按 ^4 规则选版本
+                       带 @scope/ 前缀的写法相同，如 @babel/core@^7
+  -r FILE              给 package.json 或现成的 package-lock.json：
+                       package.json 把 dependencies、devDependencies、
+                       optionalDependencies 三类依赖全部收进来；
+                       package-lock.json 直接按锁文件内容下载，本机不用装 npm。
+                       两者都与命令行的包名二选一
+  -R, --registry URL   npm registry 地址。默认依次取：client.toml、
+                       NPM_CONFIG_REGISTRY 环境变量、官方源
+  -p, --platform LIST  只下指定操作系统的二进制包：linux,windows,darwin；
+                       默认全部
+  --arch LIST          只下指定架构的二进制包：x86_64,aarch64；默认全部
+  --node LIST          目标 Node.js 版本（如 18 或 18.20.1），
+                       校验每个包要求的 engines.node 兼不兼容：
+                         18        按 18.0.0 校验（要求兼容最老的 18.x）
+                         18.20.1   按具体版本校验
+                       只做校验，不参与选版：npm 无法按目标 node 选版，
+                       不兼容时报错，需要人工调整
 
-裸包名或 package.json 需要外网机装有 npm ≥ 7（负责依赖解析）；现成 package-lock.json 无任何外部依赖。
+只写包名或给 package.json 时，外网机需要装有 npm ≥ 7（用它解析依赖）；
+给 package-lock.json 时什么都不用装。
 
 示例:
   pkgmirror download npm lodash
@@ -142,19 +178,23 @@ func usageDownloadNode() {
 	fmt.Print(`用法:
   pkgmirror download node [版本]... [选项]
 
-下载 Node.js 官方发行版（nodejs.org/dist）的可移植归档与官方校验清单 SHASUMS256.txt。
-内网解压归档配 PATH 即可用；服务端按官方 dist 目录布局存储，nvm / nvm-windows /
-n / mise 换镜像变量即可直接安装（接入配置见服务端首页）。
+下载 Node.js 官方发行版（nodejs.org/dist）的压缩包和官方校验文件 SHASUMS256.txt。
+内网解压后把 bin 目录加进 PATH 就能用；服务端按官方的目录结构存放，
+nvm / nvm-windows / n / mise 换个镜像地址就能直接装（接入配置见服务端首页）。
 
 参数与选项:
-  版本                 零个或多个，空格或逗号分隔；22 取该主版本最新补丁，22.11 取该 minor 最新补丁，22.11.0 精确
-  --lts                当前最新 LTS 版本（与版本参数互斥，二者取其一）
+  版本                 零个或多个，空格或逗号分隔。三种写法：
+                         22        取 22 的最新补丁版
+                         22.11     取 22.11 的最新补丁版
+                         22.11.0   就下这个版本
+  --lts                下载当前最新的 LTS 版本（与版本参数二选一）
   -p, --platform LIST  按操作系统过滤：linux,darwin,windows；默认全部
-  --arch LIST          按架构过滤：x86_64,aarch64（别名 amd64/arm64）；默认全部
-  --dist-url URL       dist 源根地址；默认依次取 client.toml、NODE_DIST_URL、官方源（https://nodejs.org/dist）
+  --arch LIST          按架构过滤：x86_64,aarch64（amd64/arm64 是别名）；默认全部
+  --dist-url URL       下载源地址。默认依次取：client.toml、
+                       NODE_DIST_URL 环境变量、官方源（https://nodejs.org/dist）
 
-只下载可移植归档（linux/macos 为 tar.xz，windows 为 zip），不含 msi/pkg 安装器、
-musl 变体与源码。归档按官方 SHASUMS256.txt 校验后落盘。
+只下可移植压缩包（linux / macos 是 tar.xz，windows 是 zip），
+不下 msi / pkg 安装器、musl 变体和源码。文件按官方 SHASUMS256.txt 校验后才落盘。
 
 示例:
   pkgmirror download node 22
@@ -164,29 +204,43 @@ musl 变体与源码。归档按官方 SHASUMS256.txt 校验后落盘。
 }
 
 // usageCommonOptions 是 download 两个类型共有的选项说明。
-const usageCommonOptions = `公共选项（python/pypi 通用）:
-  -i, --index-url URL     PyPI 索引；默认依次取 client.toml、UV_INDEX_URL、PIP_INDEX_URL、pip.conf、官方源
-  -g, --github-prefix P   GitHub 反代前缀（Python 安装包与 uv 元数据托管在 GitHub）
-  -x, --proxy URL         HTTP 代理；不指定时沿用 HTTP_PROXY/HTTPS_PROXY 环境变量
-  -c, --config FILE       客户端配置文件，默认探测当前目录与二进制目录下的 client.toml，模板见 resources/client.example.toml
-  -o DIR                  下载产出目录，默认固定当前目录 downloads/；重复下载自动增量合并清单，目录是累积的，过滤条件只影响本次新增`
+const usageCommonOptions = `公共选项（download python 和 pypi 共用）:
+  -i, --index-url URL     PyPI 索引地址。默认依次取：client.toml、UV_INDEX_URL、
+                          PIP_INDEX_URL、pip.conf、官方源
+  -g, --github-prefix P   GitHub 反代前缀（CPython 安装包和 uv 元数据放在 GitHub）
+  -x, --proxy URL         HTTP 代理。不指定时用 HTTP_PROXY / HTTPS_PROXY 环境变量
+  -c, --config FILE       客户端配置文件，
+                          默认找当前目录和二进制目录下的 client.toml，
+                          模板见 resources/client.example.toml
+  -o DIR                  下载产出目录，默认当前目录下的 downloads/；
+                          重复执行不重下已有文件，清单自动合并，
+                          过滤条件只影响本次新增`
 
 // usageDownloadGolang 打印 download golang 层帮助。
 func usageDownloadGolang() {
 	fmt.Print(`用法:
   pkgmirror download golang <版本>... [选项]
 
-下载 Go 官方发行归档（dl.google.com/go 布局），内网解压配 PATH 即用，或由 mise / asdf-golang 从镜像安装。
+下载 Go 官方发行压缩包（dl.google.com/go 的文件）。
+内网解压后把其中的 go 目录配进 PATH 就能用；mise / asdf-golang 也能直接从镜像装。
 
 参数与选项:
-  版本                    一个或多个，空格或逗号分隔；1.23 取该 minor 最新补丁版，1.23.4 精确；rc 等预发布排除
-  -p, --platform LIST     按操作系统过滤：linux,darwin,windows（macos 为 darwin 别名），也可指定 aix、freebsd 等任意官方平台；未给出时默认 linux,darwin,windows
-  --arch LIST             按架构过滤：amd64,arm64（别名 x86_64/aarch64），也可指定 386、mips64le 等；未给出时默认 amd64,arm64
-  --src                   每个目标版本追加源码归档（goX.Y.Z.src.tar.gz）
-  --all-platforms         平台/架构默认白名单放开为全部官方产物（39 个归档约 2.7GB）
-  --dist-url URL          归档镜像源根地址；默认依次取 client.toml golang-dist-url、GOLANG_DIST_URL、官方源（dl.google.com/go）
+  版本                 一个或多个，空格或逗号分隔。两种写法：
+                         1.23      取 1.23 的最新补丁版
+                         1.23.4    就下这个版本
+                       rc 等预发布版不下载
+  -p, --platform LIST  按操作系统过滤：linux,darwin,windows（macos 是 darwin 的别名），
+                       也可以写 aix、freebsd 等任意官方平台；不指定时默认 linux,darwin,windows
+  --arch LIST          按架构过滤：amd64,arm64（x86_64/aarch64 是别名）；
+                       也可以写 386、mips64le 等。不指定时默认 amd64,arm64
+  --src                每个版本额外下载源码包（goX.Y.Z.src.tar.gz）
+  --all-platforms      放开平台和架构的默认白名单，下载全部官方产物（39 个压缩包约 2.7GB）
+  --dist-url URL       下载源地址。默认依次取：client.toml 的 golang-dist-url、
+                       GOLANG_DIST_URL 环境变量、官方源（dl.google.com/go）
 
-平台与架构两维度独立过滤：显式给出的维度精确匹配，未给出的维度套默认白名单（共 6 个归档约 420MB）；组合在该版本无产物时跳过（如 darwin 无 386）。
+平台和架构是两个独立的过滤条件：给了的按给定的精确匹配，
+没给的用默认白名单（共 6 个压缩包约 420MB）；
+某个组合在该版本没有产物时自动跳过（比如 darwin 没有 386）。
 
 示例:
   pkgmirror download golang 1.23
@@ -198,19 +252,26 @@ func usageDownloadGolang() {
 // usageDownloadGomod 打印 download gomod 层帮助。
 func usageDownloadGomod() {
 	fmt.Print(`用法:
-  pkgmirror download gomod [-r go.sum] [模块@版本]... [选项]
+  pkgmirror download gomod [-r go.sum] [模块[@版本]]... [选项]
 
-下载 Go 模块的三件套（.mod / .zip / .info），内网 GOPROXY 指向镜像后 go build / go mod download 直接可用（接入方式见服务端首页）。
+下载 Go 模块的三个文件（.mod / .zip / .info）。内网把 GOPROXY 指向镜像后，
+go build / go mod download 直接可用（接入配置见服务端首页）。
 
 参数与选项:
-  -r FILE        go.sum 文件路径：本身就是精确闭包清单，逐行解析后全量下载，无需任何外部工具
-  模块           裸模块名，自动查询上游 @latest 取最新稳定版，如 github.com/spf13/cobra
-  模块@latest    同裸模块名的显式写法
-  模块@v1.8      minor 前缀，取该线最新稳定 patch（预发布排除）
-  模块@v1.8.1    精确条目
-  --goproxy URL  上游 module proxy；默认依次取 client.toml goproxy、GOPROXY 环境变量（取首段 URL）、官方源（proxy.golang.org）
+  -r FILE        go.sum 文件路径。go.sum 本身就记着需要的全部模块，
+                 逐行解析后全量下载，不需要任何其他工具
+  模块           只写模块名（如 github.com/spf13/cobra）时，
+                 查上游 @latest 取最新稳定版
+  模块@latest    同上，写法更明确
+  模块@v1.8      取 1.8 这条线的最新稳定补丁版（预发布不算）
+  模块@v1.8.1    就下这个版本
+  --goproxy URL  上游模块代理地址。默认依次取：client.toml 的 goproxy、
+                 GOPROXY 环境变量（取第一段 URL）、官方源（proxy.golang.org）
 
-命令行目标（含解析出的版本）会按各模块 .mod 的 require 声明递归展开依赖闭包：全量边集合是可靠超集，内网任何解析结果都在镜像内；-r go.sum 模式不做展开（闭包由清单自身保证）。内网 go 命令按 go.sum 校验 zip 内容。
+命令行给的模块（包括解析出的版本）会按各模块 .mod 里的 require 声明，
+把依赖一层层全部带下来：宁可多下、不少下，内网不管怎么解析都不会缺模块；
+-r go.sum 模式不做这个展开（go.sum 本身就是全部清单）。
+内网 go 命令还会按 go.sum 校验 zip 内容。
 
 示例:
   pkgmirror download gomod -r /path/to/go.sum
@@ -224,13 +285,15 @@ func usageDownloadPython() {
 	fmt.Print(`用法:
   pkgmirror download python <版本>... [选项]
 
-下载 CPython 安装包（供 uv python install 使用）。
+下载 CPython 安装包（python-build-standalone 构建），给内网 uv python install 用。
 
 参数与选项:
-  版本                 一个或多个，空格或逗号分隔；3.12 取该系列最新补丁版，3.12.4 精确到补丁版
+  版本                 一个或多个，空格或逗号分隔。两种写法：
+                         3.12      取 3.12 的最新补丁版
+                         3.12.4    就下这个版本
   -p, --platform LIST  按操作系统过滤：linux,windows,darwin；默认全部
-  --arch LIST          按架构过滤：x86_64,aarch64（别名 amd64/arm64）；默认全部
-  --all                对未指定补丁号的版本，下载该系列全部历史补丁版
+  --arch LIST          按架构过滤：x86_64,aarch64（amd64/arm64 是别名）；默认全部
+  --all                对只写到 3.12 这类版本，把该系列的历史补丁版全部下载
 
 ` + usageCommonOptions + `
 
@@ -245,14 +308,18 @@ func usageDownloadPypi() {
 	fmt.Print(`用法:
   pkgmirror download pypi <包名[==版本]>... [选项]
 
-下载 PyPI 包，自动解析全部依赖。
+下载 PyPI 包，自动解析并带上全部依赖。
 
 参数与选项:
-  包名                 一个或多个，也可用 -r 需求文件；带 ==版本 时锁定版本，裸包名自动取兼容目标 Python 版本的最新版
-  -P, --python LIST    目标 Python 版本，必填（用于依赖解析与 wheel 过滤，只下载兼容该版本的 wheel；纯 Python 包与 sdist 始终保留）
-  -r FILE              需求文件（每行一个包名或 包名==版本）
-  -p, --platform LIST  按操作系统过滤 wheel：linux,windows,darwin；默认全部
-  --arch LIST          按架构过滤 wheel：x86_64,aarch64；默认全部
+  包名                 一个或多个，也可以用 -r 从文件读。两种写法：
+                         six          自动选兼容目标 Python 的最新版
+                         six==1.17.0  就下这个版本
+                       全部写成 包名==版本 时不依赖 uv，直接下载
+  -P, --python LIST    目标 Python 版本，必填。用来解析依赖和筛 wheel：
+                       只下兼容该版本的 wheel；纯 Python 包和 sdist 始终保留
+  -r FILE              需求文件，每行一个 包名 或 包名==版本
+  -p, --platform LIST  按操作系统筛 wheel：linux,windows,darwin；默认全部
+  --arch LIST          按架构筛 wheel：x86_64,aarch64；默认全部
 
 ` + usageCommonOptions + `
 
@@ -268,9 +335,11 @@ func usageServer() {
 	fmt.Print(`用法:
   pkgmirror server [--config FILE]
 
-启动镜像服务端，提供 PyPI simple 索引、Python 安装包分发、文件浏览与上传页面，长期运行。
+启动镜像服务端，长期运行。提供 Python 安装包分发、PyPI simple 索引、
+文件浏览与上传页面（npm / Node / Go 等其余镜像能力一并启用）。
 
-  -c, --config FILE  配置文件路径，默认探测当前目录与二进制目录下的 server.toml，模板见 resources/server.example.toml
+  -c, --config FILE  配置文件路径。默认找当前目录和二进制目录下的 server.toml，
+                     模板见 resources/server.example.toml
 `)
 }
 
@@ -279,11 +348,13 @@ func usageUpload() {
 	fmt.Print(`用法:
   pkgmirror upload --server URL [选项] [目录]
 
-把 download 产出的目录（含 manifest.json）上传到服务端，已存在且内容相同的文件自动跳过，可重复执行。
-目录缺省为 download 的默认产出目录 downloads/；目录或清单不存在时报错。
+把 download 产出的目录（里面有 manifest.json）上传到服务端。
+内容相同的文件自动跳过，重复执行是安全的。
+目录不写时默认是 download 的产出目录 downloads/；目录或清单不存在时报错。
 
-  -s, --server URL  服务端地址，如 http://user:pass@host:port（端口以服务端配置为准），凭据可直接嵌在地址里
-  --user NAME       Basic auth 用户名（URL 已嵌凭据时可省略）
+  -s, --server URL  服务端地址，如 http://user:pass@host:port，
+                    端口以服务端配置为准，账号密码可以直接写在地址里
+  --user NAME       Basic auth 用户名（地址里已带账号密码时可省略）
   --pass PASS       Basic auth 密码
 `)
 }
@@ -294,23 +365,26 @@ func usageDelete() {
   pkgmirror delete <pypi|npm|gomod> <包名|模块路径> [--deps] [选项]
   pkgmirror delete <python|node|golang> <版本> [选项]
 
-删除服务端镜像上的指定资源，先打印将删清单，确认后执行（-y 跳过确认）。
+删除服务端上已镜像的内容。先打印要删的清单，确认后才执行（-y 跳过确认）。
+第一行删包和模块（按名字），第二行删安装包（按版本）。
 
 删除单位:
-  pypi 包名            整包目录（全部版本文件）
-  npm 包名             整包目录（scoped 含 @scope/ 前缀）
-  gomod 模块路径       整模块（@v 三件套全部版本）
-  python 版本          该 Python 版本全部平台安装包（3.12.15 精确，3.12 匹配 3.12.*）
-  node 版本            该版本目录（v22.14.0 精确，v22 匹配 v22.*）
-  golang 版本          该版本全部平台归档（1.23.4 精确，1.23 匹配 go1.23.*）
+  pypi 包名            整个包目录（全部版本的文件）
+  npm 包名             整个包目录（带 @scope/ 前缀的要写全）
+  gomod 模块路径       整个模块（@v 下全部版本的三个文件）
+  python 版本          该 Python 版本全部平台的安装包（3.12.15 精确；3.12 匹配 3.12.*）
+  node 版本            该版本目录（v22.14.0 精确；v22 匹配 v22.*）
+  golang 版本          该版本全部平台的压缩包（1.23.4 精确；1.23 匹配 go1.23.*）
 
-  --deps               级联删除依赖项：删除目标后，其传递依赖中不再被镜像内
-                       其他包引用的一并删除（pypi/npm/gomod 专用，依赖关系从
-                       包内元数据实时推导；安装包类型无依赖概念，给出时报错）
-  -y, --yes            跳过确认直接删除（脚本用）
+  --deps               连依赖一起删：删掉目标后，只被它（直接或间接）依赖、
+                       镜像里没有别人在用的包一并删除。
+                       依赖关系从包内元数据实时推导；安装包类型没有依赖概念，
+                       加这个选项会报错
+  -y, --yes            跳过确认直接删（写脚本用）
 
-  -s, --server URL     服务端地址，如 http://user:pass@host:port，凭据可直接嵌在地址里
-  --user NAME          Basic auth 用户名（URL 已嵌凭据时可省略）
+  -s, --server URL     服务端地址，如 http://user:pass@host:port，
+                       账号密码可以直接写在地址里
+  --user NAME          Basic auth 用户名（地址里已带账号密码时可省略）
   --pass PASS          Basic auth 密码
 
 示例:
