@@ -19,6 +19,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"pkgmirror/internal/client"
+	"pkgmirror/internal/golang"
 	"pkgmirror/internal/node"
 	"pkgmirror/internal/paths"
 	"pkgmirror/internal/server"
@@ -85,20 +86,24 @@ func usage() {
 // 因此这里只概述能力并指明语法所在层级，避免帮助与行为不符。
 func usageDownload() {
 	fmt.Print(`用法:
-  pkgmirror download <python|pypi|npm|node> [参数] [选项]
-  对 python、pypi、npm 或 node 加 -h 查看各自完整的参数与选项语法
+  pkgmirror download <python|pypi|npm|node|golang|gomod> [参数] [选项]
+  对各下载类型加 -h 查看各自完整的参数与选项语法
 
 下载类型:
   python  下载 CPython 安装包（供 uv python install 使用）；版本为位置参数（如 3.12 或 3.12.4），支持按操作系统与架构过滤，--all 可下载全部历史补丁版
   pypi    下载 PyPI 包，自动解析全部依赖；包名为位置参数（如 six 或 six==1.17.0），裸包名自动取兼容目标 Python 的最新版，全部写成 包名==版本 时无需 uv 直接下载
   npm     下载 npm 包，自动解析全部依赖（含 scoped 包）；包名为位置参数（如 lodash 或 lodash@^4），-r 可给 package.json 或现成的 package-lock.json（后者无需 npm）
   node    下载 Node.js 官方可移植归档（内网解压配 PATH 即用，版本管理器可直接从镜像安装）；版本为位置参数（如 22 或 22.11.0），--lts 追加当前最新 LTS
+  golang  下载 Go 官方发行归档（内网解压配 PATH 即用，mise / asdf-golang 可直接从镜像安装）；版本为位置参数（如 1.23 或 1.23.4），默认只下主流平台，可显式指定任意官方平台
+  gomod   下载 Go 模块（.mod/.zip/.info 三件套）供内网 GOPROXY 使用；-r 指定项目 go.sum 即得精确闭包，命令行给裸模块名自动取最新稳定版并按 .mod 递归展开依赖，均无需外部工具
 
 三类下载共有的能力（选项写在资源类型之后，长短参数与语法见各自 -h）:
   HTTP 代理（--proxy，或 HTTP_PROXY/HTTPS_PROXY 环境变量）、
   PyPI 索引切换（--index-url，或 UV_INDEX_URL/PIP_INDEX_URL/pip.conf）、
   npm registry 切换（--registry，npm 层使用）、
   Node dist 源切换（--dist-url，或 NODE_DIST_URL 环境变量，node 层使用）、
+  Go 归档源切换（--dist-url，或 GOLANG_DIST_URL 环境变量，golang 层使用）、
+  module proxy 源切换（--goproxy，或 GOPROXY 环境变量，gomod 层使用）、
   GitHub 反代（--github-prefix）、客户端配置文件（--config，默认 client.toml）、
   输出目录（-o，默认固定 downloads/，重复执行自动增量合并清单）
 `)
@@ -162,6 +167,54 @@ const usageCommonOptions = `公共选项（python/pypi 通用）:
   -x, --proxy URL         HTTP 代理；不指定时沿用 HTTP_PROXY/HTTPS_PROXY 环境变量
   -c, --config FILE       客户端配置文件，默认探测当前目录与二进制目录下的 client.toml，模板见 resources/client.example.toml
   -o DIR                  下载产出目录，默认固定当前目录 downloads/；重复下载自动增量合并清单，目录是累积的，过滤条件只影响本次新增`
+
+// usageDownloadGolang 打印 download golang 层帮助。
+func usageDownloadGolang() {
+	fmt.Print(`用法:
+  pkgmirror download golang <版本>... [选项]
+
+下载 Go 官方发行归档（dl.google.com/go 布局），内网解压配 PATH 即用，或由 mise / asdf-golang 从镜像安装。
+
+参数与选项:
+  版本                    一个或多个，空格或逗号分隔；1.23 取该 minor 最新补丁版，1.23.4 精确；rc 等预发布排除
+  -p, --platform LIST     按操作系统过滤：linux,darwin,windows（macos 为 darwin 别名），也可指定 aix、freebsd 等任意官方平台；未给出时默认 linux,darwin,windows
+  --arch LIST             按架构过滤：amd64,arm64（别名 x86_64/aarch64），也可指定 386、mips64le 等；未给出时默认 amd64,arm64
+  --src                   每个目标版本追加源码归档（goX.Y.Z.src.tar.gz）
+  --all-platforms         平台/架构默认白名单放开为全部官方产物（39 个归档约 2.7GB）
+  --dist-url URL          归档镜像源根地址；默认依次取 client.toml golang-dist-url、GOLANG_DIST_URL、官方源（dl.google.com/go）
+
+平台与架构两维度独立过滤：显式给出的维度精确匹配，未给出的维度套默认白名单（共 6 个归档约 420MB）；组合在该版本无产物时跳过（如 darwin 无 386）。
+
+示例:
+  pkgmirror download golang 1.23
+  pkgmirror download golang 1.23.4 --platform linux --arch amd64
+  pkgmirror download golang 1.21 --all-platforms --src
+`)
+}
+
+// usageDownloadGomod 打印 download gomod 层帮助。
+func usageDownloadGomod() {
+	fmt.Print(`用法:
+  pkgmirror download gomod [-r go.sum] [模块@版本]... [选项]
+
+下载 Go 模块的三件套（.mod / .zip / .info），内网 GOPROXY 指向镜像后 go build / go mod download 直接可用（接入方式见服务端首页）。
+
+参数与选项:
+  -r FILE        go.sum 文件路径：本身就是精确闭包清单，逐行解析后全量下载，无需任何外部工具
+  模块           裸模块名，自动查询上游 @latest 取最新稳定版，如 github.com/spf13/cobra
+  模块@latest    同裸模块名的显式写法
+  模块@v1.8      minor 前缀，取该线最新稳定 patch（预发布排除）
+  模块@v1.8.1    精确条目
+  --goproxy URL  上游 module proxy；默认依次取 client.toml goproxy、GOPROXY 环境变量（取首段 URL）、官方源（proxy.golang.org）
+
+命令行目标（含解析出的版本）会按各模块 .mod 的 require 声明递归展开依赖闭包：全量边集合是可靠超集，内网任何解析结果都在镜像内；-r go.sum 模式不做展开（闭包由清单自身保证）。内网 go 命令按 go.sum 校验 zip 内容。
+
+示例:
+  pkgmirror download gomod -r /path/to/go.sum
+  pkgmirror download gomod github.com/spf13/cobra
+  pkgmirror download gomod github.com/spf13/cobra@v1.8
+`)
+}
 
 // usageDownloadPython 打印 download python 层帮助。
 func usageDownloadPython() {
@@ -261,7 +314,7 @@ func runServer(args []string) error {
 func runDownload(args []string) error {
 	if len(args) == 0 {
 		usageDownload()
-		return fmt.Errorf("请指定下载类型：python、pypi、npm 或 node")
+		return fmt.Errorf("请指定下载类型：python、pypi、npm、node、golang 或 gomod")
 	}
 	// 允许在 download 一层直接求助
 	switch args[0] {
@@ -276,8 +329,12 @@ func runDownload(args []string) error {
 		return runDownloadNpm(args[1:])
 	case "node":
 		return runDownloadNode(args[1:])
+	case "golang":
+		return runDownloadGolang(args[1:])
+	case "gomod":
+		return runDownloadGomod(args[1:])
 	default:
-		return fmt.Errorf("未知的下载类型 %q（应为 python、pypi、npm 或 node）", args[0])
+		return fmt.Errorf("未知的下载类型 %q（应为 python、pypi、npm、node、golang 或 gomod）", args[0])
 	}
 }
 
@@ -289,6 +346,7 @@ type dlFlags struct {
 	indexURL     *string
 	registry     *string
 	distURL      *string
+	goproxy      *string
 	githubPrefix *string
 	proxy        *string
 	configFile   *string
@@ -310,7 +368,8 @@ func newDownloadFlags(name string) dlFlags {
 		archs:        fs.String("arch", "", "按架构过滤（x86_64/aarch64，别名 amd64/arm64），逗号分隔，默认全部"),
 		indexURL:     fs.StringP("index-url", "i", "", "PyPI 索引地址"),
 		registry:     fs.StringP("registry", "R", "", "npm registry 地址（download npm 使用）"),
-		distURL:      fs.String("dist-url", "", "Node.js dist 源根地址（download node 使用）"),
+		distURL:      fs.String("dist-url", "", "发行归档镜像源根地址（node / golang 子命令使用）"),
+		goproxy:      fs.String("goproxy", "", "上游 Go module proxy 地址（download gomod 使用）"),
 		githubPrefix: fs.StringP("github-prefix", "g", "", "GitHub 反代前缀"),
 		proxy:        fs.StringP("proxy", "x", "", "HTTP 代理地址，如 http://127.0.0.1:7890"),
 		configFile:   fs.StringP("config", "c", paths.FindConfig("client.toml"), "客户端配置文件路径，不存在则跳过"),
@@ -334,6 +393,8 @@ func (f dlFlags) resolveCommon() (client.DownloadCommon, error) {
 		IndexURL:     client.ResolveIndexURL(*f.indexURL, cfg.IndexURL),
 		Registry:     client.ResolveRegistry(*f.registry, cfg.Registry),
 		DistURL:      client.ResolveNodeDistURL(*f.distURL, cfg.NodeDistURL),
+		GoDistURL:    client.ResolveGolangDistURL(*f.distURL, cfg.GolangDistURL),
+		GoProxyURL:   client.ResolveGoProxy(*f.goproxy, cfg.GoProxyURL),
 		GitHubPrefix: firstNonEmpty(*f.githubPrefix, cfg.GitHubPrefix, os.Getenv("GITHUB_PREFIX")),
 		Proxy:        firstNonEmpty(*f.proxy, cfg.Proxy),
 		OutDir:       *f.outDir,
@@ -423,6 +484,81 @@ func specStrings(specs []node.Spec) []string {
 		out[i] = s.String()
 	}
 	return out
+}
+
+// runDownloadGolang 执行 download golang 子命令（位置参数为版本列表）。
+//
+//	@param args []string 子命令参数（已去掉资源类型）。
+//	@return error 选项解析或下载失败的原因。
+func runDownloadGolang(args []string) error {
+	f := newDownloadFlags("golang")
+	f.fs.Usage = usageDownloadGolang
+	src := f.fs.Bool("src", false, "每个目标版本追加源码归档（goX.Y.Z.src.tar.gz）")
+	allPlat := f.fs.Bool("all-platforms", false, "平台白名单放开为全部官方平台/架构产物")
+	f.fs.Parse(args)
+	common, err := f.resolveCommon()
+	if err != nil {
+		return err
+	}
+	opts := client.DownloadGolangOptions{DownloadCommon: common, Src: *src, AllPlatforms: *allPlat}
+	// 版本作为位置参数：每个参数支持逗号分隔多个版本
+	for _, v := range f.fs.Args() {
+		for _, item := range splitList(v) {
+			spec, err := golang.ParseSpec(item)
+			if err != nil {
+				return err
+			}
+			opts.Versions = append(opts.Versions, spec)
+		}
+	}
+	if len(opts.Versions) == 0 {
+		return fmt.Errorf("请指定 Go 版本（如 1.23 或 1.23.4）")
+	}
+	if opts.OutDir == "" {
+		opts.OutDir = "downloads"
+	}
+	client.PkgMirrorUAVersion = Version
+	var specDesc []string
+	for _, spec := range opts.Versions {
+		specDesc = append(specDesc, spec.String())
+	}
+	log.Printf("Go 归档源: %s，目标: %s，代理: %s", opts.GoDistURL,
+		strings.Join(specDesc, ","), proxyDesc(opts.Proxy))
+	return client.RunDownloadGolang(opts)
+}
+
+// runDownloadGomod 执行 download gomod 子命令（位置参数为 模块@版本 列表）。
+//
+//	@param args []string 子命令参数（已去掉资源类型）。
+//	@return error 选项解析或下载失败的原因。
+func runDownloadGomod(args []string) error {
+	f := newDownloadFlags("gomod")
+	f.fs.Usage = usageDownloadGomod
+	reqFile := f.fs.StringP("r", "r", "", "go.sum 文件路径（模块闭包清单）")
+	f.fs.Parse(args)
+	common, err := f.resolveCommon()
+	if err != nil {
+		return err
+	}
+	opts := client.DownloadGomodOptions{DownloadCommon: common, GoSumFile: *reqFile, Modules: f.fs.Args()}
+	if opts.OutDir == "" {
+		opts.OutDir = "downloads"
+	}
+	client.PkgMirrorUAVersion = Version
+	log.Printf("module proxy 源: %s，go.sum: %s，命令行模块: %d 个，代理: %s",
+		opts.GoProxyURL, reqDesc(*reqFile), len(opts.Modules), proxyDesc(opts.Proxy))
+	return client.RunDownloadGomod(opts)
+}
+
+// reqDesc 把 -r 文件路径转为日志描述（空为"未指定"）。
+//
+//	@param path string -r 参数值。
+//	@return string 日志描述。
+func reqDesc(path string) string {
+	if path == "" {
+		return "未指定"
+	}
+	return path
 }
 
 // runDownloadPython 执行 download python 子命令（位置参数为版本列表）。
