@@ -1,0 +1,9 @@
+# 统一仓库内文本文件使用 LF，避免跨 Windows/Linux 切换时脚本因 CRLF 报错
+* text=auto eol=lf
+
+# Shell 脚本强制 LF
+*.sh text eol=lf
+
+# Windows 批处理脚本强制 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf

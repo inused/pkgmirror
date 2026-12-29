@@ -42,6 +42,9 @@ type DownloadCommon struct {
 	// GoProxyURL 是上游 module proxy 地址（已解析配置文件与 GOPROXY 环境变量，
 	// 仅 download gomod 使用），空表示未配置（RunDownloadGomod 回退官方源）。
 	GoProxyURL string
+	// MavenRepoURL 是上游 Maven 仓库根地址（已解析配置文件与 MAVEN_REPO_URL
+	// 环境变量，仅 download maven 使用），空表示未配置（RunDownloadMaven 回退官方源）。
+	MavenRepoURL string
 	// GitHubPrefix 是 GitHub 反代前缀，拼在完整 URL 之前，空为直连。
 	GitHubPrefix string
 	// Proxy 是 HTTP 代理地址（如 http://127.0.0.1:7890），空表示走
@@ -316,6 +319,17 @@ func fetchAndRecord(ctx context.Context, client *http.Client, url, dest, sha, ou
 		// （斜杠分隔，与 npm 的 scoped 包同款取法）
 		entry.Type = "gomod"
 		entry.Name = strings.TrimSuffix(strings.TrimPrefix(rel, "gomod/"), "/@v/"+entry.Filename)
+	case strings.HasPrefix(rel, "jdk/"):
+		// flat 布局：归档直接放在 jdk/ 根下，不使用 name/tag
+		entry.Type = "jdk"
+	case strings.HasPrefix(rel, "maven/"):
+		// rel 形如 maven/{g1}/.../{artifactId}/{version}/{filename}
+		segs := strings.Split(strings.TrimPrefix(rel, "maven/"), "/")
+		if len(segs) >= 4 {
+			entry.Type = "maven"
+			entry.Tag = segs[len(segs)-2]
+			entry.Name = strings.Join(segs[:len(segs)-3], ".") + ":" + segs[len(segs)-3]
+		}
 	default:
 		entry.Type = "pypi"
 		entry.Name = filepath.Base(filepath.Dir(dest))

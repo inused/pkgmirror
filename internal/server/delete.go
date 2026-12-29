@@ -19,6 +19,8 @@ import (
 
 	"pkgmirror/internal/golang"
 	"pkgmirror/internal/gomod"
+	"pkgmirror/internal/jdk"
+	"pkgmirror/internal/maven"
 	"pkgmirror/internal/npm"
 	"pkgmirror/internal/pypi"
 )
@@ -60,12 +62,15 @@ type deleteAction struct {
 	remove func() error
 }
 
-// handleDeleteAPI 处理删除（客户端 JSON 与网页表单共用）。
+// handleDeleteAPI 处理删除请求（客户端 JSON 与网页表单共用），仅接受 POST
+// （删除是破坏性操作，GET 不得触发，防止爬虫或浏览器预取误删）。
 //
-// JSON 请求 {type,name,deps,dryRun}，dryRun=true 只返回清单；网页表单
-// （urlencoded，字段 type/name）删除成功后 303 重定向回 Referer 并带
-// 结果提示。删除前网页端以 confirm() 确认，客户端先 dry-run 预览。
-// 仅接受 POST：删除是破坏性操作，GET 不得触发（防爬虫 / 预取误删）。
+// 两种请求格式的行为：
+//   - JSON（其他 Content-Type）：请求体为 {type,name,deps,dryRun}；dryRun=true 时只返回待删清单 JSON，dryRun=false 时执行删除并返回结果 JSON
+//   - 网页表单（application/x-www-form-urlencoded）：支持字段 type、name、deps（"1" 表示级联）、dryRun（"1" 表示渲染删除预览页）；执行删除后 303 重定向到对应类型的列表页（带 BasePath 与 ?msg= 提示），未知类型回首页
+//
+//	@param w http.ResponseWriter 响应写入器。
+//	@param r *http.Request 当前 HTTP 请求。
 func (s *Server) handleDeleteAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "仅支持 POST", http.StatusMethodNotAllowed)
@@ -79,9 +84,10 @@ func (s *Server) handleDeleteAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "解析表单失败: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		// 字段取值约定：dryRun=1 进预览页（依赖型三类列表页按钮）；
-		// deps=1 级联执行（预览页"级联删除"按钮）；二者皆空为直接单删
-		//（安装包三类列表页按钮，confirm 已在浏览器侧完成）
+		// 字段取值约定：
+		//   - dryRun=1：各列表页“删除”按钮提交，进入删除预览页（不实际删除）
+		//   - deps=1：预览页“级联删除”按钮提交，连同未被引用的依赖或同版本组一起删除
+		//   - 二者皆空：预览页“直接删除”按钮提交，只删除目标本身
 		req = deleteRequest{
 			Type:   r.PostFormValue("type"),
 			Name:   r.PostFormValue("name"),
@@ -102,7 +108,7 @@ func (s *Server) handleDeleteAPI(w http.ResponseWriter, r *http.Request) {
 	// 表单 dryRun：渲染预览页（不落盘）。deps 固定取 true 以展示完整
 	// 级联清单，预览页的两个执行按钮再决定实际口径。
 	if form && req.DryRun {
-		s.renderDeletePreview(w, req)
+		s.renderDeletePreview(w, r, req)
 		return
 	}
 	result, status, err := s.planAndDelete(req)
@@ -134,7 +140,7 @@ func (s *Server) handleDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		if len(result.Cascades) > 0 {
 			msg += fmt.Sprintf("，含级联 %d 项", len(result.Cascades))
 		}
-		http.Redirect(w, r, back+"?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+		http.Redirect(w, r, s.cfg.BasePath+back+"?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -146,9 +152,11 @@ var previewBack = map[string]string{
 	"pypi":   "/browse/pypi/",
 	"npm":    "/browse/npm/",
 	"gomod":  "/browse/gomod/",
+	"maven":  "/browse/maven/",
 	"python": "/browse/python/",
 	"node":   "/browse/node/",
 	"golang": "/browse/golang/",
+	"jdk":    "/browse/jdk/",
 }
 
 // renderDeletePreview 渲染删除预览页（表单 dryRun 路径）。
@@ -158,8 +166,9 @@ var previewBack = map[string]string{
 // 计算失败（目标不存在等）按原状态码返回错误页。
 //
 //	@param w http.ResponseWriter 响应写入器。
+//	@param r *http.Request 当前请求（渲染模板时用于判断访问协议）。
 //	@param req deleteRequest 表单请求（Type/Name 有效，DryRun 已置位）。
-func (s *Server) renderDeletePreview(w http.ResponseWriter, req deleteRequest) {
+func (s *Server) renderDeletePreview(w http.ResponseWriter, r *http.Request, req deleteRequest) {
 	// 依赖型三类与安装包文件名形态取扩展口径展示完整清单；安装包版本
 	// 形态没有扩展（本身即整组），deps 必须为 false 才能通过校验
 	deps := !isInstallerType(req.Type) || installerFileArg(req.Type, req.Name)
@@ -190,7 +199,7 @@ func (s *Server) renderDeletePreview(w http.ResponseWriter, req deleteRequest) {
 			cascadeTitle = "版本组其余文件（级联删除时一并删除）"
 		}
 	}
-	render(w, deletePreviewTpl, map[string]any{
+	s.render(w, r, deletePreviewTpl, map[string]any{
 		"Type":         req.Type,
 		"Name":         req.Name,
 		"Targets":      result.Targets,
@@ -204,7 +213,7 @@ func (s *Server) renderDeletePreview(w http.ResponseWriter, req deleteRequest) {
 		"BtnSelf":      btnSelf,
 		"BtnFull":      btnFull,
 		"CascadeTitle": cascadeTitle,
-		"Back":         previewBack[req.Type],
+		"Back":         s.cfg.BasePath + previewBack[req.Type],
 	})
 }
 
@@ -214,7 +223,7 @@ func (s *Server) renderDeletePreview(w http.ResponseWriter, req deleteRequest) {
 //	@param typ string 镜像类型。
 //	@return bool 安装包类型时为 true。
 func isInstallerType(typ string) bool {
-	return typ == "python" || typ == "node" || typ == "golang"
+	return typ == "python" || typ == "node" || typ == "golang" || typ == "jdk"
 }
 
 // planAndDelete 校验删除请求、构建清单（含级联依赖）并执行（或仅预览）。
@@ -225,16 +234,16 @@ func isInstallerType(typ string) bool {
 //	@return error 参数非法、目标不存在或部分文件删除失败的原因。
 func (s *Server) planAndDelete(req deleteRequest) (deleteResult, int, error) {
 	switch req.Type {
-	case "pypi", "npm", "gomod":
+	case "pypi", "npm", "gomod", "maven":
 		// 依赖类型，支持 --deps 级联
-	case "python", "node", "golang":
+	case "python", "node", "golang", "jdk":
 		// 安装包仅在按文件名删除时 --deps 有效（扩展为整版本组）；
 		// 按版本删除本身已是整组
 		if req.Deps && !installerFileArg(req.Type, req.Name) {
 			return deleteResult{}, http.StatusBadRequest, fmt.Errorf("%s 按版本删除已是整组，--deps 仅用于按文件名删除时扩展为整版本组", req.Type)
 		}
 	default:
-		return deleteResult{}, http.StatusBadRequest, fmt.Errorf("type 必须是 pypi、python、npm、node、golang 或 gomod")
+		return deleteResult{}, http.StatusBadRequest, fmt.Errorf("type 必须是 pypi、python、npm、node、golang、gomod、jdk 或 maven")
 	}
 	targets, status, err := s.collectTargets(req.Type, req.Name)
 	if err != nil {
@@ -306,6 +315,10 @@ func (s *Server) collectTargets(typ, name string) ([]deleteAction, int, error) {
 		return s.nodeActions(name)
 	case "golang":
 		return s.golangActions(name)
+	case "jdk":
+		return s.jdkActions(name)
+	case "maven":
+		return s.mavenActions(name)
 	default:
 		return nil, http.StatusBadRequest, fmt.Errorf("未知类型 %q", typ)
 	}
@@ -405,6 +418,9 @@ var nodeVerArgRe = regexp.MustCompile(`^v\d+\.\d+(\.\d+)?$`)
 // goVerArgRe 是 golang 删除目标的版本参数（1.23.4 精确、1.23 前缀）。
 var goVerArgRe = regexp.MustCompile(`^\d+\.\d+(\.\d+)?$`)
 
+// jdkVerArgRe 是 jdk 删除目标的版本参数（21、21.0、21.0.5、8、8u432）。
+var jdkVerArgRe = regexp.MustCompile(`^(?:8u\d+|\d+(?:\.\d+){0,2})$`)
+
 // versionArgMatch 判断完整版本 ver 是否命中删除参数 arg：精确相等，或
 // arg 为两段形式（3.12 / v22 / 1.23）时前缀匹配该系列全部补丁版。
 //
@@ -438,6 +454,9 @@ func installerFileArg(typ, name string) bool {
 		return strings.HasPrefix(name, "go") && fileRe.MatchString(name) &&
 			golang.VersionOf(name) != "" &&
 			(strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".zip"))
+	case "jdk":
+		// jdk 允许任意厂商的归档文件名，凡合法文件名且非纯版本参数均按文件名口径处理
+		return fileRe.MatchString(name) && !jdkVerArgRe.MatchString(name)
 	}
 	return false
 }
@@ -748,6 +767,14 @@ func (s *Server) installerCascadeActions(typ, name string) ([]deleteAction, erro
 		ver := strings.TrimPrefix(golang.VersionOf(name), "go")
 		groupFiles = s.golangVersionFiles(ver)
 		desc = golang.VersionOf(name)
+	case "jdk":
+		ver := jdk.VersionOf(name)
+		if ver == "" {
+			// 手工归档无法识别版本时不做版本组扩展
+			return nil, nil
+		}
+		groupFiles = s.jdkVersionFiles(ver)
+		desc = ver
 	}
 	// 目标文件与其伴随 .sha256 不进差集（已在目标单元中）
 	exclude := map[string]bool{}
@@ -791,7 +818,9 @@ func (s *Server) collectCascades(typ, target string) ([]deleteAction, error) {
 		graph, all = s.npmDepGraph()
 	case "gomod":
 		graph, all = s.gomodDepGraph()
-	case "python", "node", "golang":
+	case "maven":
+		graph, all = s.mavenDepGraph()
+	case "python", "node", "golang", "jdk":
 		// 安装包文件名形态：级联 = 所属版本组减目标（版本形态不会走到
 		// 这里，planAndDelete 已拒绝）
 		return s.installerCascadeActions(typ, target)
@@ -998,6 +1027,152 @@ func (s *Server) gomodDepGraph() (map[string][]string, []string) {
 	all := make([]string, len(rows))
 	for i, r := range rows {
 		all[i] = r.Name
+	}
+	return graph, all
+}
+
+// jdkVersionFiles 收集匹配版本参数的全部 jdk 归档文件（含自然命中的 .sha256）。
+func (s *Server) jdkVersionFiles(arg string) []string {
+	entries, err := os.ReadDir(filepath.Join(s.cfg.Root, "jdk"))
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".part-") || !jdk.VersionArgMatch(arg, jdk.VersionOf(e.Name())) {
+			continue
+		}
+		files = append(files, filepath.Join(s.cfg.Root, "jdk", e.Name()))
+	}
+	return files
+}
+
+// jdkActions 收集 jdk 删除目标：文件名形态为单文件（含伴随 .sha256），
+// 版本参数形态为匹配该版本的全部归档。
+func (s *Server) jdkActions(arg string) ([]deleteAction, int, error) {
+	if installerFileArg("jdk", arg) {
+		files, _, err := s.installerFile("jdk", arg)
+		if err != nil {
+			return nil, http.StatusNotFound, err
+		}
+		return s.fileActions("jdk", arg, files, nil)
+	}
+	if !jdkVerArgRe.MatchString(arg) {
+		return nil, http.StatusBadRequest, fmt.Errorf("jdk 删除目标须是版本（如 21、21.0.5、8u432）或归档文件名")
+	}
+	return s.fileActions("jdk", arg, s.jdkVersionFiles(arg), nil)
+}
+
+// mavenActions 收集 maven 构件（groupId:artifactId）的删除目标。
+//
+// 仅删除该构件名下的各版本子目录并逐级向上清理空目录，绝不对 artifactId
+// 目录整体 RemoveAll：当同前缀存在嵌套子 groupId（如 org.foo:bar 与
+// org.foo.bar:baz 并存）时，子 groupId 目录不会受影响。
+func (s *Server) mavenActions(coord string) ([]deleteAction, int, error) {
+	groupID, artifactID, ok := maven.ValidCoord(coord)
+	if !ok {
+		return nil, http.StatusBadRequest, fmt.Errorf("maven 删除目标须是 groupId:artifactId 形式（如 org.apache.commons:commons-lang3）")
+	}
+	vers := s.listMavenArtifactVersions(groupID, artifactID)
+	if len(vers) == 0 {
+		return nil, http.StatusNotFound, fmt.Errorf("maven %s 不存在", coord)
+	}
+	artDir := filepath.Join(s.cfg.Root, "maven", filepath.FromSlash(maven.GroupToPath(groupID)), artifactID)
+	unit := deleteUnit{Name: coord}
+	verDirs := make([]string, 0, len(vers))
+	for _, ver := range vers {
+		vdir := filepath.Join(artDir, ver)
+		verDirs = append(verDirs, vdir)
+		_ = filepath.WalkDir(vdir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if info, e := d.Info(); e == nil {
+				if rel, e := filepath.Rel(s.cfg.Root, p); e == nil {
+					unit.Files = append(unit.Files, deleteFile{Path: filepath.ToSlash(rel), Size: info.Size()})
+					unit.Size += info.Size()
+				}
+			}
+			return nil
+		})
+	}
+	cleanup := s.mavenParentCleanup(artDir)
+	return []deleteAction{{unit: unit, remove: func() error {
+		for _, vdir := range verDirs {
+			if err := os.RemoveAll(vdir); err != nil {
+				return err
+			}
+		}
+		cleanup()
+		return nil
+	}}}, 0, nil
+}
+
+// mavenParentCleanup 从 artDir 自身开始逐级向上清理空的父目录至 maven/ 根。
+func (s *Server) mavenParentCleanup(artDir string) func() {
+	base := filepath.Join(s.cfg.Root, "maven")
+	return func() {
+		dir := artDir
+		for dir != base && strings.HasPrefix(dir, base+string(filepath.Separator)) {
+			if os.Remove(dir) != nil {
+				return
+			}
+			dir = filepath.Dir(dir)
+		}
+	}
+}
+
+// mavenDepGraph 构建当前镜像的 Maven 构件依赖图：扫描每个构件各版本目录下
+// 的全部 .pom，汇总 <parent>、<dependencies> 与 <dependencyManagement> 的
+// import BOM 作为依赖边（只保留指向镜像内已存在构件的边）。
+func (s *Server) mavenDepGraph() (map[string][]string, []string) {
+	rows, _ := s.listMavenArtifacts()
+	graph := make(map[string][]string, len(rows))
+	all := make([]string, 0, len(rows))
+	for _, row := range rows {
+		graph[row.Coord] = nil
+		all = append(all, row.Coord)
+	}
+	for _, row := range rows {
+		groupID, artifactID, ok := maven.ValidCoord(row.Coord)
+		if !ok {
+			continue
+		}
+		vers := s.listMavenArtifactVersions(groupID, artifactID)
+		seen := map[string]bool{}
+		var deps []string
+		for _, ver := range vers {
+			vdir := filepath.Join(s.cfg.Root, "maven", filepath.FromSlash(maven.GroupToPath(groupID)), artifactID, ver)
+			entries, err := os.ReadDir(vdir)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".pom") {
+					continue
+				}
+				f, err := os.Open(filepath.Join(vdir, e.Name()))
+				if err != nil {
+					continue
+				}
+				pom, err := maven.ParsePOM(f)
+				f.Close()
+				if err != nil {
+					continue
+				}
+				for _, d := range maven.DepCoords(pom) {
+					if d == row.Coord {
+						continue
+					}
+					if _, exists := graph[d]; exists && !seen[d] {
+						seen[d] = true
+						deps = append(deps, d)
+					}
+				}
+			}
+		}
+		sort.Strings(deps)
+		graph[row.Coord] = deps
 	}
 	return graph, all
 }

@@ -26,6 +26,7 @@ import (
 
 	"pkgmirror/internal/golang"
 	"pkgmirror/internal/gomod"
+	"pkgmirror/internal/maven"
 	"pkgmirror/internal/node"
 	"pkgmirror/internal/npm"
 	"pkgmirror/internal/paths"
@@ -42,11 +43,43 @@ var ufuzzyJS []byte
 type Config struct {
 	// Listen 是监听地址，默认 ":19999"。
 	Listen string `toml:"listen"`
+	// BasePath 是对外访问的路径前缀，例如 "/pkgmirror"。
+	// 留空或写 "/" 表示不加前缀；配置后所有页面、接口和镜像地址都会挂在该前缀下，
+	// 不带前缀的请求返回 404。
+	BasePath string `toml:"base_path"`
 	// Root 是数据根目录，pypi/、python/、npm/ 与 node/ 的父目录
 	// （每个子目录是一种镜像类型，扩展新镜像时平铺新增），默认 "./data"。
 	Root string `toml:"root"`
 	// Users 是 Basic auth 用户表；空表表示不启用认证（启动时警告）。
 	Users map[string]string `toml:"users"`
+}
+
+// normalizeBasePath 检查并整理路径前缀格式。
+//
+// 处理规则：
+//   - 空字符串、纯空白或 "/"：整理为空字符串 ""（表示不加前缀）
+//   - 其他合法路径：去掉末尾多余的 "/"，例如 "/pkgmirror/" 整理为 "/pkgmirror"
+//   - 不以 "/" 开头，或包含空白字符、"?"、"#"、".."：返回错误
+//
+//	@param p string 配置文件中原始的 base_path 值。
+//	@return string 整理后的路径前缀；无前缀时返回 ""。
+//	@return error 格式不合法时的具体原因；合法时为 nil。
+func normalizeBasePath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("base_path %q 必须以 / 开头", p)
+	}
+	if strings.ContainsAny(p, " \t\r\n?#") || strings.Contains(p, "..") {
+		return "", fmt.Errorf("base_path %q 包含非法字符（不能含空格、?、# 或 ..）", p)
+	}
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		return "", nil // 全由 "/" 组成（如 "///"）视作根路径，按无前缀处理
+	}
+	return p, nil
 }
 
 // LoadConfig 读取并解析配置文件，并把 Root 归一化为绝对路径。
@@ -74,6 +107,11 @@ func LoadConfig(path string) (Config, error) {
 	if strings.TrimSpace(cfg.Root) == "" {
 		return cfg, fmt.Errorf("配置 %s 的 root 不能为空", path)
 	}
+	basePath, err := normalizeBasePath(cfg.BasePath)
+	if err != nil {
+		return cfg, fmt.Errorf("配置 %s 的 %w", path, err)
+	}
+	cfg.BasePath = basePath
 	cfg.Root = absRoot(cfg.Root, filepath.Dir(path))
 	return cfg, nil
 }
@@ -116,6 +154,9 @@ type Server struct {
 //	@param cfg Config 已解析的配置。
 //	@return *Server 服务端实例。
 func New(cfg Config) *Server {
+	if bp, err := normalizeBasePath(cfg.BasePath); err == nil {
+		cfg.BasePath = bp
+	}
 	return &Server{cfg: cfg}
 }
 
@@ -136,6 +177,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/mirror/node/", s.handleNode)
 	mux.HandleFunc("/mirror/golang/", s.handleGolang)
 	mux.HandleFunc("/mirror/goproxy/", s.handleGoProxy)
+	mux.HandleFunc("/mirror/jdk/", s.handleJDK)
+	mux.HandleFunc("/mirror/maven/", s.handleMaven)
 	mux.HandleFunc("/browse", s.handleBrowse)
 	mux.HandleFunc("/browse/", s.handleBrowse)
 	mux.HandleFunc("/upload", s.handleUploadPage)
@@ -146,7 +189,87 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Write(ufuzzyJS)
 	})
-	return s.basicAuth(mux)
+	var h http.Handler = mux
+	if s.cfg.BasePath != "" {
+		h = s.withBasePath(mux)
+	}
+	return s.basicAuth(h)
+}
+
+// withBasePath 按 s.cfg.BasePath 拦截并分发请求，仅在 BasePath 非空时启用。
+//
+// 三种请求路径的处理结果：
+//   - 路径恰等于 BasePath（如 /pkgmirror）：301 重定向到 BasePath + "/"（保留查询参数）
+//   - 路径以 BasePath + "/" 开头：去掉前缀后交给 next，并修正内部 3xx 响应的 Location 头
+//   - 其他不带前缀的路径：返回 404
+//
+//	@param next http.Handler 内部无前缀路由处理器。
+//	@return http.Handler 带路径前缀检查的处理器。
+func (s *Server) withBasePath(next http.Handler) http.Handler {
+	prefix := s.cfg.BasePath
+	stripped := http.StripPrefix(prefix, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == prefix {
+			target := prefix + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, prefix+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		stripped.ServeHTTP(&prefixRedirectWriter{ResponseWriter: w, basePath: prefix}, r)
+	})
+}
+
+// prefixRedirectWriter 包装 http.ResponseWriter，用来修正内部 ServeMux 自动发出的
+// 3xx 重定向（例如访问 /pkgmirror/mirror/simple 时，内部 mux 会发出指向 /mirror/simple/
+// 的 301，这里在写出响应头前把 basePath 补回 Location）。
+type prefixRedirectWriter struct {
+	http.ResponseWriter
+	basePath string
+}
+
+// WriteHeader 在写出 3xx 状态码前，把以 "/" 开头且尚未包含 basePath 的相对 Location
+// 补上 basePath；以 "//" 开头的协议相对地址和外部完整地址原样保留。
+//
+//	@param code int HTTP 响应状态码。
+func (w *prefixRedirectWriter) WriteHeader(code int) {
+	if code >= 300 && code < 400 {
+		if loc := w.Header().Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") {
+			if loc != w.basePath && !strings.HasPrefix(loc, w.basePath+"/") {
+				w.Header().Set("Location", w.basePath+loc)
+			}
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// requestScheme 判断客户端访问本服务使用的协议（"http" 或 "https"）。
+//
+// 判断顺序：
+//   - X-Forwarded-Proto 请求头首段为 "http" 或 "https"（忽略大小写和空格）：直接采用；其他值忽略
+//   - 当前连接启用了 TLS（r.TLS != nil）：返回 "https"
+//   - 其余情况：返回 "http"
+//
+//	@param r *http.Request 当前 HTTP 请求。
+//	@return string "http" 或 "https"。
+func requestScheme(r *http.Request) string {
+	if proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ","); proto != "" {
+		switch strings.ToLower(strings.TrimSpace(proto)) {
+		case "https":
+			return "https"
+		case "http":
+			return "http"
+		}
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
 }
 
 // clientIP 返回请求来源 IP，供访问与上传日志排障使用。
@@ -188,12 +311,16 @@ func logAccess(r *http.Request, event string, status int, size int64) {
 //
 //	@return error 监听或服务过程中的错误。
 func (s *Server) ListenAndServe() error {
-	for _, d := range []string{filepath.Join(s.cfg.Root, "pypi"), filepath.Join(s.cfg.Root, "python"), filepath.Join(s.cfg.Root, "npm"), filepath.Join(s.cfg.Root, "node"), filepath.Join(s.cfg.Root, "golang"), filepath.Join(s.cfg.Root, "gomod")} {
+	for _, d := range []string{filepath.Join(s.cfg.Root, "pypi"), filepath.Join(s.cfg.Root, "python"), filepath.Join(s.cfg.Root, "npm"), filepath.Join(s.cfg.Root, "node"), filepath.Join(s.cfg.Root, "golang"), filepath.Join(s.cfg.Root, "gomod"), filepath.Join(s.cfg.Root, "jdk"), filepath.Join(s.cfg.Root, "maven")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("创建数据目录 %s 失败: %w", d, err)
 		}
 	}
-	log.Printf("pkgmirror 服务端启动 监听=%s 数据目录=%s 认证=%s", s.cfg.Listen, s.cfg.Root, authDesc(s.cfg.Users))
+	if s.cfg.BasePath != "" {
+		log.Printf("pkgmirror 服务端启动 监听=%s 路径前缀=%s 数据目录=%s 认证=%s", s.cfg.Listen, s.cfg.BasePath, s.cfg.Root, authDesc(s.cfg.Users))
+	} else {
+		log.Printf("pkgmirror 服务端启动 监听=%s 数据目录=%s 认证=%s", s.cfg.Listen, s.cfg.Root, authDesc(s.cfg.Users))
+	}
 	return http.ListenAndServe(s.cfg.Listen, s.Handler())
 }
 
@@ -237,8 +364,10 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	nodeVers, _ := s.listNodeVersions()
 	goVers, _ := s.listGolangVersions()
 	goMods, _ := s.listGoModules()
+	jdkFiles, _ := s.listJDKFiles()
+	mavenArts, _ := s.listMavenArtifacts()
 	// Host 取请求头，页面用它生成可直接复制的接入地址
-	render(w, indexTpl, map[string]any{"Packages": len(pkgs), "Tags": len(tags), "NpmPackages": len(npmPkgs), "NodeVersions": len(nodeVers), "GoVersions": len(goVers), "GoModules": len(goMods), "Host": r.Host})
+	s.render(w, r, indexTpl, map[string]any{"Packages": len(pkgs), "Tags": len(tags), "NpmPackages": len(npmPkgs), "NodeVersions": len(nodeVers), "GoVersions": len(goVers), "GoModules": len(goMods), "JDKFiles": len(jdkFiles), "MavenArtifacts": len(mavenArts), "Host": r.Host})
 }
 
 // handleSimpleRoot 渲染 PEP 503 根索引（全部包名 anchor 列表）。
@@ -251,7 +380,7 @@ func (s *Server) handleSimpleRoot(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html>\n<html><head><meta name=\"pypi:repository-version\" content=\"1.0\"><title>Simple index</title></head><body>\n")
 	for _, name := range pkgs {
-		fmt.Fprintf(&b, "<a href=\"/mirror/simple/%s/\">%s</a><br/>\n", name, name)
+		fmt.Fprintf(&b, "<a href=\"%s/mirror/simple/%s/\">%s</a><br/>\n", s.cfg.BasePath, name, name)
 	}
 	b.WriteString("</body></html>\n")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -278,7 +407,7 @@ func (s *Server) handleSimple(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "<!DOCTYPE html>\n<html><head><meta name=\"pypi:repository-version\" content=\"1.0\"><title>Links for %s</title></head><body>\n<h1>Links for %s</h1>\n", name, name)
 	for _, f := range files {
-		fmt.Fprintf(&b, "<a href=\"/mirror/pypi/%s/%s#sha256=%s\">%s</a><br/>\n", name, f.Name, f.SHA256, f.Name)
+		fmt.Fprintf(&b, "<a href=\"%s/mirror/pypi/%s/%s#sha256=%s\">%s</a><br/>\n", s.cfg.BasePath, name, f.Name, f.SHA256, f.Name)
 	}
 	b.WriteString("</body></html>\n")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -440,7 +569,7 @@ func (s *Server) handlePython(w http.ResponseWriter, r *http.Request) {
 		logAccess(r, "缺失", http.StatusNotFound, 0)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
-		renderBody(w, python404Tpl, map[string]any{"Path": r.URL.Path})
+		s.renderBody(w, r, python404Tpl, map[string]any{"Path": r.URL.Path})
 		return
 	}
 	logAccess(r, "下载", http.StatusOK, info.Size())
@@ -491,7 +620,7 @@ func (s *Server) handlePythonBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, pythonTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
+	s.render(w, r, pythonTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
 }
 
 // handleNode 提供 Node 发行版分发：/mirror/node/{vX.Y.Z}/{file} 为文件
@@ -519,7 +648,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request) {
 		logAccess(r, "缺失", http.StatusNotFound, 0)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
-		renderBody(w, node404Tpl, map[string]any{"Path": r.URL.Path})
+		s.renderBody(w, r, node404Tpl, map[string]any{"Path": r.URL.Path})
 		return
 	}
 	logAccess(r, "下载", http.StatusOK, info.Size())
@@ -572,7 +701,7 @@ func (s *Server) handleNodeBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, nodeTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
+	s.render(w, r, nodeTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
 }
 
 // handleGolang 提供 Go 发行归档分发：/mirror/golang/{file} 为归档下载，
@@ -598,7 +727,7 @@ func (s *Server) handleGolang(w http.ResponseWriter, r *http.Request) {
 		logAccess(r, "缺失", http.StatusNotFound, 0)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
-		renderBody(w, golang404Tpl, map[string]any{"Path": r.URL.Path})
+		s.renderBody(w, r, golang404Tpl, map[string]any{"Path": r.URL.Path})
 		return
 	}
 	logAccess(r, "下载", http.StatusOK, info.Size())
@@ -657,7 +786,7 @@ func (s *Server) handleGolangBrowse(w http.ResponseWriter, r *http.Request) {
 		}
 		return rows[i].Filename < rows[j].Filename
 	})
-	render(w, golangTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
+	s.render(w, r, golangTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
 }
 
 // goProxyNotFound 返回 404 + HTML 提示页，引导外网补下载。
@@ -666,7 +795,7 @@ func (s *Server) goProxyNotFound(w http.ResponseWriter, r *http.Request) {
 	logAccess(r, "缺失", http.StatusNotFound, 0)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
-	renderBody(w, gomod404Tpl, map[string]any{"Path": r.URL.Path})
+	s.renderBody(w, r, gomod404Tpl, map[string]any{"Path": r.URL.Path})
 }
 
 // handleGoProxy 提供 module proxy 协议子集（经现有 Basic auth 中间件）：
@@ -890,7 +1019,7 @@ func (s *Server) handleGomodBrowse(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取 gomod 目录失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	render(w, gomodBrowseTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
+	s.render(w, r, gomodBrowseTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
 }
 
 // handleGomodPkgPage 渲染单个 Go 模块的详情页（@v 文件列表）。
@@ -925,7 +1054,7 @@ func (s *Server) handleGomodPkgPage(w http.ResponseWriter, r *http.Request, mod 
 		files = append(files, fileRow{Name: e.Name(), Size: info.Size()})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
-	render(w, gomodPkgTpl, map[string]any{"Name": mod, "Escaped": gomod.EscapeModulePath(mod), "Files": files})
+	s.render(w, r, gomodPkgTpl, map[string]any{"Name": mod, "Escaped": gomod.EscapeModulePath(mod), "Files": files})
 }
 
 // handleNpm 提供 npm registry 协议：/mirror/npm/{name} 返回 packument
@@ -980,8 +1109,8 @@ func (s *Server) servePackument(w http.ResponseWriter, r *http.Request, name str
 		s.npmNotFound(w, r)
 		return
 	}
-	// 镜像仅提供 HTTP（无 TLS），地址直接用 http + 请求 Host
-	out, err := npm.RewriteTarballs(body, "http://"+r.Host, name)
+	// 协议取 X-Forwarded-Proto / TLS，拼上请求 Host 与可选路径前缀
+	out, err := npm.RewriteTarballs(body, requestScheme(r)+"://"+r.Host+s.cfg.BasePath, name)
 	if err != nil {
 		// 非法 packument：按原文返回并告警，npm 端会因版本缺失自行报错
 		log.Printf("重写 %s 的 packument 失败，按原文返回: %v", name, err)
@@ -997,7 +1126,7 @@ func (s *Server) npmNotFound(w http.ResponseWriter, r *http.Request) {
 	logAccess(r, "缺失", http.StatusNotFound, 0)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
-	renderBody(w, npm404Tpl, map[string]any{"Path": r.URL.Path})
+	s.renderBody(w, r, npm404Tpl, map[string]any{"Path": r.URL.Path})
 }
 
 // npmPkgRow 是 npm 浏览页与首页统计的一行包数据。
@@ -1079,7 +1208,7 @@ func (s *Server) handleNpmBrowse(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取 npm 目录失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	render(w, npmBrowseTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
+	s.render(w, r, npmBrowseTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
 }
 
 // handleNpmPkgPage 渲染单个 npm 包的详情页（文件列表与下载链接）。
@@ -1114,7 +1243,7 @@ func (s *Server) handleNpmPkgPage(w http.ResponseWriter, r *http.Request, name s
 		files = append(files, distFile{Name: e.Name(), SHA256: sum, Size: info.Size()})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
-	render(w, npmPkgTpl, map[string]any{"Name": name, "Files": files})
+	s.render(w, r, npmPkgTpl, map[string]any{"Name": name, "Files": files})
 }
 
 // handleBrowse 渲染人用的浏览页。
@@ -1140,6 +1269,18 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	}
 	if rest == "golang" {
 		s.handleGolangBrowse(w, r)
+		return
+	}
+	if rest == "jdk" {
+		s.handleJDKBrowse(w, r)
+		return
+	}
+	if rest == "maven" {
+		s.handleMavenBrowse(w, r)
+		return
+	}
+	if coord, ok := strings.CutPrefix(rest, "maven/"); ok && coord != "" {
+		s.handleMavenPkgPage(w, r, coord)
 		return
 	}
 	if rest == "npm" {
@@ -1180,7 +1321,7 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 				rows = append(rows, row{Name: name, Count: len(files), Size: total})
 			}
 		}
-		render(w, browseTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
+		s.render(w, r, browseTpl, map[string]any{"Rows": rows, "Host": r.Host, "Msg": r.URL.Query().Get("msg")})
 		return
 	}
 	if name, ok := strings.CutPrefix(rest, "pypi/"); ok && name != "" {
@@ -1190,7 +1331,7 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		render(w, browsePkgTpl, map[string]any{"Name": name, "Files": files})
+		s.render(w, r, browsePkgTpl, map[string]any{"Name": name, "Files": files})
 		return
 	}
 	http.NotFound(w, r)
@@ -1202,7 +1343,7 @@ func (s *Server) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 		s.handleUploadAPI(w, r)
 		return
 	}
-	render(w, uploadTpl, map[string]any{"Msg": r.URL.Query().Get("msg")})
+	s.render(w, r, uploadTpl, map[string]any{"Msg": r.URL.Query().Get("msg")})
 }
 
 // uploadResult 是 /api/upload 的 JSON 响应。
@@ -1249,6 +1390,7 @@ func (s *Server) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var dest string // 相对 root 的落盘路径
+	var overwrite bool
 	switch typ {
 	case "pypi":
 		if name == "" {
@@ -1308,12 +1450,31 @@ func (s *Server) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dest = filepath.Join("gomod", filepath.FromSlash(name), "@v", filename)
+	case "jdk":
+		// flat 布局：支持任意来源 JDK 归档，不使用 name/tag
+		dest = filepath.Join("jdk", filename)
+	case "maven":
+		groupID, artifactID, ok := maven.ValidCoord(name)
+		if !ok {
+			http.Error(w, "maven 上传的 name 必须是 groupId:artifactId 形式（如 org.apache.commons:commons-lang3）", http.StatusBadRequest)
+			return
+		}
+		if !maven.ValidVersion(tag) {
+			http.Error(w, "maven 上传的 tag 必须是合法版本号（如 3.14.0 或 1.0.0-SNAPSHOT）", http.StatusBadRequest)
+			return
+		}
+		if _, _, isChecksum := maven.SplitChecksumSuffix(filename); isChecksum {
+			http.Error(w, "无需上传校验和文件（.sha1/.md5/.sha256/.sha512），服务端会自动计算", http.StatusBadRequest)
+			return
+		}
+		dest = filepath.Join("maven", filepath.FromSlash(maven.GroupToPath(groupID)), artifactID, tag, filename)
+		overwrite = maven.IsSnapshot(tag)
 	default:
-		http.Error(w, "type 必须是 pypi、python、npm、node、golang 或 gomod", http.StatusBadRequest)
+		http.Error(w, "type 必须是 pypi、python、npm、node、golang、gomod、jdk 或 maven", http.StatusBadRequest)
 		return
 	}
 
-	result, status, err := s.storeUpload(dest, wantHash, clientIP(r), file)
+	result, status, err := s.storeUploadWithOverwrite(dest, wantHash, clientIP(r), overwrite, file)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
@@ -1321,7 +1482,7 @@ func (s *Server) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") && r.Referer() != "" {
 		// 网页表单提交：带结果提示重定向回上传页
 		msg := fmt.Sprintf("上传成功: %s (%s)", result.Path, result.Status)
-		http.Redirect(w, r, "/upload?msg="+msg, http.StatusSeeOther)
+		http.Redirect(w, r, s.cfg.BasePath+"/upload?msg="+msg, http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1338,6 +1499,12 @@ func (s *Server) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 //	@return int 错误时的 HTTP 状态码，成功时忽略。
 //	@return error 处理失败的原因；目标已存在但哈希不一致时状态码为 409。
 func (s *Server) storeUpload(dest, wantHex, ip string, src io.Reader) (uploadResult, int, error) {
+	return s.storeUploadWithOverwrite(dest, wantHex, ip, false, src)
+}
+
+// storeUploadWithOverwrite 将上传内容原子写入 dest；overwrite 为 true 时
+// （仅用于 maven -SNAPSHOT 目录）允许同名异内容覆盖并清理旧校验和缓存。
+func (s *Server) storeUploadWithOverwrite(dest, wantHex, ip string, overwrite bool, src io.Reader) (uploadResult, int, error) {
 	abs := filepath.Join(s.cfg.Root, dest)
 	dir := filepath.Dir(abs)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1366,7 +1533,10 @@ func (s *Server) storeUpload(dest, wantHex, ip string, src io.Reader) (uploadRes
 		if existing == gotHex {
 			return uploadResult{Status: "skipped", Path: dest}, 0, nil
 		}
-		return uploadResult{}, http.StatusConflict, fmt.Errorf("目标已存在且内容不同，如需覆盖请先人工删除: %s", abs)
+		if !overwrite {
+			return uploadResult{}, http.StatusConflict, fmt.Errorf("目标已存在且内容不同，如需覆盖请先人工删除: %s", abs)
+		}
+		clearChecksumCaches(abs)
 	}
 	if err := os.Rename(tmpName, abs); err != nil {
 		return uploadResult{}, http.StatusInternalServerError, fmt.Errorf("落盘失败: %w", err)

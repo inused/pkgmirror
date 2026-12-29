@@ -24,6 +24,9 @@ type ClientConfig struct {
 	// GoProxyURL 是上游 module proxy 地址（download gomod 使用，如
 	// goproxy.cn），空表示未配置。
 	GoProxyURL string `toml:"goproxy"`
+	// MavenRepoURL 是上游 Maven 仓库根地址（download maven 使用，如
+	// maven.aliyun.com/repository/public），空表示未配置。
+	MavenRepoURL string `toml:"maven-repo"`
 	// GitHubPrefix 是 GitHub 反代前缀，空表示未配置。
 	GitHubPrefix string `toml:"github-prefix"`
 	// Proxy 是 HTTP 代理地址（如 http://127.0.0.1:7890），空表示未配置。

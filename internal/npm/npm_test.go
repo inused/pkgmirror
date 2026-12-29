@@ -102,10 +102,47 @@ func TestParseLock(t *testing.T) {
 	}
 }
 
-func TestParseLockV1Rejected(t *testing.T) {
-	v1 := `{"lockfileVersion": 1, "dependencies": {"lodash": {"version": "4.17.21", "integrity": "sha512-x"}}}`
-	if _, _, err := ParseLock(strings.NewReader(v1)); err == nil || !strings.Contains(err.Error(), "npm ≥ 7") {
-		t.Errorf("v1 lock 应报错并提示重新生成, 得到: %v", err)
+func TestParseLockV1(t *testing.T) {
+	v1 := `{
+		"lockfileVersion": 1,
+		"dependencies": {
+			"lodash": {
+				"version": "4.17.21",
+				"resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",
+				"integrity": "sha512-x",
+				"dependencies": {
+					"ms": {
+						"version": "2.1.2",
+						"resolved": "https://registry.npmjs.org/ms/-/ms-2.1.2.tgz",
+						"integrity": "sha512-y"
+					}
+				}
+			},
+			"gitdep": {
+				"version": "git+https://github.com/a/b.git"
+			}
+		}
+	}`
+	entries, skipped, err := ParseLock(strings.NewReader(v1))
+	if err != nil {
+		t.Fatalf("v1 lock 应正常解析, 得到错误: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("应解析出 2 个条目, 得到 %d: %+v", len(entries), entries)
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0], "gitdep") {
+		t.Errorf("应跳过 1 个 git 依赖, 得到: %v", skipped)
+	}
+}
+
+func TestTarballInfoEnginesArray(t *testing.T) {
+	body := `{"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/foo/-/foo-1.0.0.tgz","integrity":"sha512-abc"},"engines":["node >= 0.8"]}}}`
+	tb, sri, eng, err := TarballInfo([]byte(body), "1.0.0")
+	if err != nil {
+		t.Fatalf("engines 为数组时不应报错: %v", err)
+	}
+	if tb != "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz" || sri != "sha512-abc" || eng != "" {
+		t.Errorf("解析结果异常: tb=%q sri=%q eng=%q", tb, sri, eng)
 	}
 }
 

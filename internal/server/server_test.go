@@ -19,7 +19,7 @@ import (
 func newTestServer(t *testing.T, users map[string]string) (*Server, *httptest.Server, string) {
 	t.Helper()
 	root := t.TempDir()
-	for _, d := range []string{"pypi", "python", "npm", "node", "golang", "gomod"} {
+	for _, d := range []string{"pypi", "python", "npm", "node", "golang", "gomod", "jdk", "maven"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -478,7 +478,7 @@ func TestNavGroupAndFilter(t *testing.T) {
 	body, _ := io.ReadAll(page.Body)
 	page.Body.Close()
 	html := string(body)
-	pyPos := strings.Index(html, `<nav><a href="/">首页</a><b class="cut">Python</b><a href="/browse/python/">安装包</a><a href="/browse/pypi/">PyPI 包</a><b class="cut">Node.js</b><a href="/browse/node/">安装包</a><a href="/browse/npm/">npm 包</a><b class="cut">Go</b><a href="/browse/golang/">安装包</a><a href="/browse/gomod/">Go 模块</a><a class="cut" href="/upload">上传</a></nav>`)
+	pyPos := strings.Index(html, `<nav><a href="/">首页</a><b class="cut">Python</b><a href="/browse/python/">安装包</a><a href="/browse/pypi/">PyPI 包</a><b class="cut">Node.js</b><a href="/browse/node/">安装包</a><a href="/browse/npm/">npm 包</a><b class="cut">Go</b><a href="/browse/golang/">安装包</a><a href="/browse/gomod/">Go 模块</a><b class="cut">Java</b><a href="/browse/jdk/">安装包</a><a href="/browse/maven/">Maven 仓库</a><a class="cut" href="/upload">上传</a></nav>`)
 	if pyPos < 0 || strings.Contains(html, `<b>pkgmirror</b>`) {
 		t.Errorf("导航分组结构不符:\n%s", html)
 	}
@@ -698,7 +698,7 @@ func TestUploadGomodValidation(t *testing.T) {
 // 内联匹配脚本（匹配逻辑由浏览器执行，这里只验证注入完整）。
 func TestNavCurrentScript(t *testing.T) {
 	_, ts, _ := newTestServer(t, nil)
-	pages := []string{"/", "/browse/python/", "/browse/pypi/", "/browse/npm/", "/browse/node/", "/browse/golang/", "/browse/gomod/", "/upload"}
+	pages := []string{"/", "/browse/python/", "/browse/pypi/", "/browse/npm/", "/browse/node/", "/browse/golang/", "/browse/gomod/", "/browse/jdk/", "/browse/maven/", "/upload"}
 	for _, p := range pages {
 		resp, err := http.Get(ts.URL + p)
 		if err != nil {
@@ -712,5 +712,141 @@ func TestNavCurrentScript(t *testing.T) {
 		if !strings.Contains(string(body), "links[best].className+=' cur'") {
 			t.Errorf("%s 应含高亮脚本", p)
 		}
+	}
+}
+
+func TestNormalizeBasePath(t *testing.T) {
+	valid := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"/", ""},
+		{"/pkgmirror", "/pkgmirror"},
+		{"/pkgmirror/", "/pkgmirror"},
+		{"/a/b/c///", "/a/b/c"},
+	}
+	for _, tc := range valid {
+		got, err := normalizeBasePath(tc.in)
+		if err != nil {
+			t.Errorf("normalizeBasePath(%q) 意外报错: %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Errorf("normalizeBasePath(%q) = %q, 期望 %q", tc.in, got, tc.want)
+		}
+	}
+	invalid := []string{"pkgmirror", "/a b", "/a?b", "/a#b", "/a/../b"}
+	for _, in := range invalid {
+		if _, err := normalizeBasePath(in); err == nil {
+			t.Errorf("normalizeBasePath(%q) 应报错", in)
+		}
+	}
+}
+
+func TestBasePathAndForwardedProto(t *testing.T) {
+	root := t.TempDir()
+	srv := New(Config{Root: root, BasePath: "/pkgmirror/"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// 1. 不带前缀的路径返回 404
+	resp, err := noRedirect.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("无前缀 / 应 404，得到 %d", resp.StatusCode)
+	}
+
+	// 2. 裸 /pkgmirror 301 到 /pkgmirror/
+	resp, err = noRedirect.Get(ts.URL + "/pkgmirror")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMovedPermanently || resp.Header.Get("Location") != "/pkgmirror/" {
+		t.Fatalf("裸前缀应 301 到 /pkgmirror/，得到 %d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// 3. 首页包含前缀链接、静态资源前缀与 X-Forwarded-Proto 推导的 https
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/pkgmirror/", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	body := string(bodyBytes)
+	for _, want := range []string{
+		`href="/pkgmirror/"`,
+		`href="/pkgmirror/browse/pypi/"`,
+		`href="/pkgmirror/upload"`,
+		`https://user:pass@`,
+		`/pkgmirror/mirror/simple`,
+		`/pkgmirror/mirror/npm/`,
+		`/pkgmirror/mirror/maven`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("首页缺少 %q", want)
+		}
+	}
+
+	// 4. 静态资源可达
+	resp, err = http.Get(ts.URL + "/pkgmirror/static/ufuzzy.min.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("带前缀静态资源应 200，得到 %d", resp.StatusCode)
+	}
+
+	// 5. 内部 ServeMux 无尾斜杠重定向自动补回前缀
+	resp, err = noRedirect.Get(ts.URL + "/pkgmirror/mirror/simple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMovedPermanently || resp.Header.Get("Location") != "/pkgmirror/mirror/simple/" {
+		t.Fatalf("内部 301 应保留前缀，得到 %d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// 6. 上传 PyPI 包后，PEP 503 索引链接带前缀
+	whl := []byte("fake wheel content")
+	resp = postUpload(t, ts.URL+"/pkgmirror", "", "", "pypi", "", "", "", "six-1.17.0-py2.py3-none-any.whl", whl)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("带前缀上传 PyPI 包应 200，得到 %d", resp.StatusCode)
+	}
+	resp, _ = http.Get(ts.URL + "/pkgmirror/mirror/simple/six/")
+	simpleBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(simpleBytes), `href="/pkgmirror/mirror/pypi/six/six-1.17.0-py2.py3-none-any.whl#sha256=`) {
+		t.Errorf("PEP 503 链接应带前缀，得到: %s", string(simpleBytes))
+	}
+
+	// 7. 上传 npm packument 后，tarball 地址带 https 与前缀
+	packument := []byte(`{"name":"demo","versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz"}}}}`)
+	resp = postUpload(t, ts.URL+"/pkgmirror", "", "", "npm", "demo", "", "", "packument.json", packument)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("带前缀上传 npm packument 应 200，得到 %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/pkgmirror/mirror/npm/demo", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	npmBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	wantTarball := `"tarball":"https://` + req.Host + `/pkgmirror/mirror/npm/demo/-/demo-1.0.0.tgz"`
+	if !strings.Contains(string(npmBytes), wantTarball) {
+		t.Errorf("npm tarball 重写应包含 %s，得到: %s", wantTarball, string(npmBytes))
 	}
 }

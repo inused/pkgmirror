@@ -20,6 +20,8 @@ import (
 
 	"pkgmirror/internal/client"
 	"pkgmirror/internal/golang"
+	"pkgmirror/internal/jdk"
+	"pkgmirror/internal/maven"
 	"pkgmirror/internal/node"
 	"pkgmirror/internal/paths"
 	"pkgmirror/internal/server"
@@ -59,7 +61,7 @@ func main() {
 
 // usage 打印顶层帮助：子命令一览与整体使用流程。
 func usage() {
-	fmt.Print(`pkgmirror ` + Version + ` - 离线包镜像工具（Python / Node.js / Go）
+	fmt.Print(`pkgmirror ` + Version + ` - 离线包镜像工具（Python / Node.js / Go / Java）
 
 用法:
   pkgmirror <server|download|upload|delete> [参数]
@@ -67,20 +69,22 @@ func usage() {
 
 子命令:
   server    启动镜像服务端，长期运行。
-            内网机器从它这里装 Python / Node / Go，以及 pip、npm、go 的包
+            内网机器从它这里装 Python / Node / Go / JDK，以及 pip、npm、go、maven 的包
   download  在外网机器上按需下载，产出目录拷回内网后用 upload 上传
   upload    把 download 产出的目录上传到服务端
   delete    删除服务端上已镜像的内容，可以连不再有人用的依赖一起删
 
 整体流程:
   1. 外网机下载（按需选类型执行）:
-     pkgmirror download python 3.12                  下载 Python 安装包
-     pkgmirror download pypi --python 3.12 six       下载 PyPI 包
-     pkgmirror download node 22                      下载 Node 安装包
-     pkgmirror download npm lodash                   下载 npm 包
+     pkgmirror download python 3.12                             下载 Python 安装包
+     pkgmirror download pypi --python 3.12 six                  下载 PyPI 包
+     pkgmirror download node 22                                 下载 Node 安装包
+     pkgmirror download npm lodash                              下载 npm 包
+     pkgmirror download jdk 21                                  下载 JDK 安装包
+     pkgmirror download maven org.apache.commons:commons-lang3  下载 Maven 构件
   2. pkgmirror upload --server http://user:pass@host:port downloads
   3. 内网机器按服务端首页给出的配置接入（配一次即可），
-     之后 uv pip install、uv python install、npm install、go build 都走镜像
+     之后 uv pip install、uv python install、npm install、go build、mvn package 都走镜像
 `)
 }
 
@@ -89,7 +93,7 @@ func usage() {
 // 因此这里只概述能力并指明语法所在层级，避免帮助与行为不符。
 func usageDownload() {
 	fmt.Print(`用法:
-  pkgmirror download <python|pypi|node|npm|golang|gomod> [参数] [选项]
+  pkgmirror download <python|pypi|node|npm|golang|gomod|jdk|maven> [参数] [选项]
   对每个类型加 -h 查看它的参数和选项
 
 下载类型:
@@ -113,6 +117,12 @@ func usageDownload() {
   gomod   下载 Go 模块（.mod / .zip / .info 三个文件），给内网 GOPROXY 用。
           -r 指定项目 go.sum 即可下载它记录的全部模块，无需其他工具；
           直接给模块名时取最新稳定版，并按 .mod 里的 require 一层层带出全部依赖
+  jdk     下载或收录 JDK 安装包，供内网浏览页下载解压配 JAVA_HOME / mise link。
+          写版本（如 17 或 21）从 Adoptium 自动下载；
+          也可自行从任意渠道下载后放到文件夹，用 --from-dir 一键收录供上传
+  maven   下载或收录 Maven 构件（支持 Release 与 -SNAPSHOT，默认附带 sources/javadoc）。
+          直接给坐标（如 org.apache.commons:commons-lang3:3.14.0）或 -r pom.xml
+          调用外网 mvn 解析；--no-deps 免 mvn 直拉；--from-repo 直接批量收录本地仓库
 
 所有类型共有的选项（写在类型后面，完整语法见各自 -h）:
   --proxy URL           HTTP 代理；不指定时用 HTTP_PROXY / HTTPS_PROXY 环境变量
@@ -122,7 +132,8 @@ func usageDownload() {
                         golang 层用（或 GOLANG_DIST_URL 环境变量）
   -R, --registry URL    npm registry 地址（npm 层；或 NPM_CONFIG_REGISTRY）
   --goproxy URL         Go 模块代理地址（gomod 层；或 GOPROXY 环境变量）
-  --github-prefix P     GitHub 反代前缀（CPython 安装包与 uv 元数据托管在 GitHub）
+  --maven-repo URL      Maven 上游仓库地址（maven 层；或 MAVEN_REPO_URL 环境变量）
+  --github-prefix P     GitHub 反代前缀（CPython / Adoptium JDK 与 uv 元数据托管在 GitHub）
   -c, --config FILE     客户端配置文件，
                         默认找当前目录和二进制目录下的 client.toml，
                         模板见 resources/client.example.toml
@@ -280,6 +291,78 @@ go build / go mod download 直接可用（接入配置见服务端首页）。
 `)
 }
 
+// usageDownloadJDK 打印 download jdk 层帮助。
+func usageDownloadJDK() {
+	fmt.Print(`用法:
+  pkgmirror download jdk <版本>... [选项]
+  pkgmirror download jdk --from-dir <目录> [-o 目录]
+
+下载或收录 JDK 安装包，供内网机器从浏览页手工下载解压（配 JAVA_HOME / PATH
+或用 mise link 注册）。支持两种方式（二选一）：
+
+方式 1：内置自动下载（从 Eclipse Adoptium 下载 Temurin 便携压缩包）
+  版本                 一个或多个，空格或逗号分隔：
+                         21 / 17 / 8      取该主版本最新 GA
+                         21.0.5 / 8u432   精确匹配版本
+  -p, --platform LIST  按系统过滤：linux,darwin,windows；默认三者全下
+  --arch LIST          按架构过滤：x86_64,aarch64（amd64/arm64 为别名）；默认全下
+  -g, --github-prefix  GitHub 反代前缀（Adoptium 二进制托管在 GitHub Releases）
+
+方式 2：手工下载收录（不限厂商与来源）
+  --from-dir DIR       指定存放手工下载 JDK 压缩包的本地目录（可按版本分多个
+                       子目录存放，如 jdk8/、jdk17/、jdk21/）。不限 Oracle、
+                       Corretto、Zulu、GraalVM、Temurin 等任何渠道，命令会递归
+                       扫描并自动跳过隐藏文件和校验伴随文件，全部收录进产出目录的
+                       jdk/ 下并写入 manifest.json，随后直接 pkgmirror upload 上传。
+
+示例:
+  pkgmirror download jdk 17 21 --platform linux,windows --arch x86_64
+  pkgmirror download jdk 8u432 --platform linux
+  pkgmirror download jdk --from-dir /path/to/my-jdks
+`)
+}
+
+// usageDownloadMaven 打印 download maven 层帮助。
+func usageDownloadMaven() {
+	fmt.Print(`用法:
+  pkgmirror download maven <坐标>... [选项]
+  pkgmirror download maven -r <pom.xml> [选项]
+  pkgmirror download maven --from-repo <本地仓库目录> [-o 目录]
+
+外网下载或批量收录 Maven 构件（支持 Release 与 -SNAPSHOT），产出目录上传后
+内网 Maven 配好 settings.xml 即可直接拉取（也支持 mvn deploy）。
+
+三种输入模式（互斥，每次选一种）:
+  坐标                 一个或多个，格式 groupId:artifactId[:version[:packaging[:classifier]]]
+                       省略 version 时查上游 maven-metadata.xml 取最新稳定版；
+                       默认调外网 mvn 解析全部传递依赖及 parent/BOM（不混入 Maven 自身插件）；
+                       加 --no-deps 时免 mvn 直接从上游 HTTP 拉取该构件本身
+  -r FILE              指定项目 pom.xml，在隔离本地仓库执行 mvn dependency:go-offline
+                       全量收录依赖与构建插件（多模块互依赖项目建议改用 --from-repo）
+  --from-repo DIR      直接批量扫描本地标准 Maven 2 目录（例如外网跑完
+                       mvn package -Dmaven.repo.local=/tmp/m2 -DskipTests 的目录），
+                       自动过滤缓存噪音与校验文件，免 mvn、不联网直接收录
+
+选项:
+  --no-deps            命令行坐标模式跳过 mvn 解析，直接 HTTP 拉取单构件
+  --sources            是否同时探测下载 -sources.jar（默认 true，404 静默跳过；
+                       可用 --sources=false 关闭）
+  --javadoc            是否同时探测下载 -javadoc.jar（默认 true，404 静默跳过；
+                       可用 --javadoc=false 关闭）
+  --maven-repo URL     上游 Maven 仓库地址。默认依次取：client.toml 的 maven-repo、
+                       MAVEN_REPO_URL 环境变量、Maven Central
+
+上传时无需任何开关，downloads/ 中实际下载到的主构件、-sources.jar、-javadoc.jar
+与 -SNAPSHOT 元数据都会自动全部上传；.sha1/.md5/.sha256/.sha512 由服务端自动计算。
+
+示例:
+  pkgmirror download maven org.apache.commons:commons-lang3:3.14.0
+  pkgmirror download maven --no-deps --javadoc=false org.apache.commons:commons-lang3
+  pkgmirror download maven -r /path/to/pom.xml
+  pkgmirror download maven --from-repo /tmp/m2-repo
+`)
+}
+
 // usageDownloadPython 打印 download python 层帮助。
 func usageDownloadPython() {
 	fmt.Print(`用法:
@@ -362,8 +445,8 @@ func usageUpload() {
 // usageDelete 打印 delete 层帮助。
 func usageDelete() {
 	fmt.Print(`用法:
-  pkgmirror delete <pypi|npm|gomod> <包名|模块路径> [--deps] [选项]
-  pkgmirror delete <python|node|golang> <版本|归档文件名> [--deps] [选项]
+  pkgmirror delete <pypi|npm|gomod|maven> <包名|模块路径|坐标> [--deps] [选项]
+  pkgmirror delete <python|node|golang|jdk> <版本|归档文件名> [--deps] [选项]
 
 删除服务端上已镜像的内容。先打印要删的清单，确认后才执行（-y 跳过确认）。
 第一行删包和模块（按名字），第二行删安装包（按版本或单个归档文件名）。
@@ -372,6 +455,7 @@ func usageDelete() {
   pypi 包名            整个包目录（全部版本的文件）
   npm 包名             整个包目录（带 @scope/ 前缀的要写全）
   gomod 模块路径       整个模块（@v 下全部版本的三个文件）
+  maven 坐标           整个构件（groupId:artifactId 下全部版本，不误删嵌套子 groupId）
   python 版本/文件名   版本口径删该版本全部平台安装包（3.12.15 精确；3.12 匹配 3.12.*）；
                        文件名口径只删这一个归档及伴随 .sha256
   node 版本/文件名     版本口径删该版本目录（v22.14.0 精确；v22 匹配 v22.*）；
@@ -379,8 +463,10 @@ func usageDelete() {
                        删光时才一并删除，官方文件不改写）
   golang 版本/文件名   版本口径删该版本全部平台归档（1.23.4 精确；1.23 匹配 go1.23.*）；
                        文件名口径只删这一个归档及伴随 .sha256
+  jdk 版本/文件名      版本口径删匹配该版本的全部归档（21 / 21.0.5 / 8 / 8u432）；
+                       文件名口径只删这一个归档及伴随 .sha256
 
-  --deps               连带删除：pypi/npm/gomod 删掉目标后，只被它（直接或
+  --deps               连带删除：pypi/npm/gomod/maven 删掉目标后，只被它（直接或
                        间接）依赖、镜像里没有别人在用的包一并删除（依赖关系
                        从包内元数据实时推导）；安装包仅在按文件名删除时有效
                        （扩展为整个版本组），按版本删除本身已是整组，会报错
@@ -395,8 +481,9 @@ func usageDelete() {
   pkgmirror delete pypi requests -s http://user:pass@host:19999
   pkgmirror delete npm lodash --deps -s http://host:19999 --user user --pass pass
   pkgmirror delete gomod github.com/spf13/cobra --deps -s http://host:19999
+  pkgmirror delete maven org.apache.commons:commons-lang3 --deps -s http://host:19999
   pkgmirror delete python 3.12 -y -s http://host:19999
-  pkgmirror delete node node-v22.14.0-linux-x64.tar.xz --deps -s http://host:19999
+  pkgmirror delete jdk 21 -y -s http://host:19999
 `)
 }
 
@@ -429,7 +516,7 @@ func runServer(args []string) error {
 func runDownload(args []string) error {
 	if len(args) == 0 {
 		usageDownload()
-		return fmt.Errorf("请指定下载类型：python、pypi、npm、node、golang 或 gomod")
+		return fmt.Errorf("请指定下载类型：python、pypi、npm、node、golang、gomod、jdk 或 maven")
 	}
 	// 允许在 download 一层直接求助
 	switch args[0] {
@@ -448,8 +535,12 @@ func runDownload(args []string) error {
 		return runDownloadGolang(args[1:])
 	case "gomod":
 		return runDownloadGomod(args[1:])
+	case "jdk":
+		return runDownloadJDK(args[1:])
+	case "maven":
+		return runDownloadMaven(args[1:])
 	default:
-		return fmt.Errorf("未知的下载类型 %q（应为 python、pypi、npm、node、golang 或 gomod）", args[0])
+		return fmt.Errorf("未知的下载类型 %q（应为 python、pypi、npm、node、golang、gomod、jdk 或 maven）", args[0])
 	}
 }
 
@@ -462,6 +553,7 @@ type dlFlags struct {
 	registry     *string
 	distURL      *string
 	goproxy      *string
+	mavenRepo    *string
 	githubPrefix *string
 	proxy        *string
 	configFile   *string
@@ -485,6 +577,7 @@ func newDownloadFlags(name string) dlFlags {
 		registry:     fs.StringP("registry", "R", "", "npm registry 地址（download npm 使用）"),
 		distURL:      fs.String("dist-url", "", "发行归档镜像源根地址（node / golang 子命令使用）"),
 		goproxy:      fs.String("goproxy", "", "上游 Go module proxy 地址（download gomod 使用）"),
+		mavenRepo:    fs.String("maven-repo", "", "上游 Maven 仓库根地址（download maven 使用）"),
 		githubPrefix: fs.StringP("github-prefix", "g", "", "GitHub 反代前缀"),
 		proxy:        fs.StringP("proxy", "x", "", "HTTP 代理地址，如 http://127.0.0.1:7890"),
 		configFile:   fs.StringP("config", "c", paths.FindConfig("client.toml"), "客户端配置文件路径，不存在则跳过"),
@@ -510,6 +603,7 @@ func (f dlFlags) resolveCommon() (client.DownloadCommon, error) {
 		DistURL:      client.ResolveNodeDistURL(*f.distURL, cfg.NodeDistURL),
 		GoDistURL:    client.ResolveGolangDistURL(*f.distURL, cfg.GolangDistURL),
 		GoProxyURL:   client.ResolveGoProxy(*f.goproxy, cfg.GoProxyURL),
+		MavenRepoURL: client.ResolveMavenRepoURL(*f.mavenRepo, cfg.MavenRepoURL),
 		GitHubPrefix: firstNonEmpty(*f.githubPrefix, cfg.GitHubPrefix, os.Getenv("GITHUB_PREFIX")),
 		Proxy:        firstNonEmpty(*f.proxy, cfg.Proxy),
 		OutDir:       *f.outDir,
@@ -676,6 +770,90 @@ func reqDesc(path string) string {
 	return path
 }
 
+// runDownloadJDK 执行 download jdk 子命令。
+//
+//	@param args []string 子命令参数（已去掉资源类型）。
+//	@return error 选项解析或下载/收录失败的原因。
+func runDownloadJDK(args []string) error {
+	f := newDownloadFlags("jdk")
+	fromDir := f.fs.String("from-dir", "", "本地手工 JDK 归档目录（递归收录，与版本参数互斥）")
+	f.fs.Usage = usageDownloadJDK
+	f.fs.Parse(args)
+	common, err := f.resolveCommon()
+	if err != nil {
+		return err
+	}
+	opts := client.DownloadJDKOptions{DownloadCommon: common, FromDir: *fromDir}
+	for _, v := range f.fs.Args() {
+		for _, item := range splitList(v) {
+			spec, err := jdk.ParseSpec(item)
+			if err != nil {
+				return err
+			}
+			opts.Versions = append(opts.Versions, spec)
+		}
+	}
+	if opts.OutDir == "" {
+		opts.OutDir = "downloads"
+	}
+	client.PkgMirrorUAVersion = Version
+	if opts.FromDir != "" {
+		log.Printf("JDK 本地目录收录: %s", opts.FromDir)
+	} else {
+		var desc []string
+		for _, s := range opts.Versions {
+			desc = append(desc, s.String())
+		}
+		log.Printf("JDK 下载（Adoptium Temurin），目标: %s，代理: %s", strings.Join(desc, ","), proxyDesc(opts.Proxy))
+	}
+	return client.RunDownloadJDK(opts)
+}
+
+// runDownloadMaven 执行 download maven 子命令。
+//
+//	@param args []string 子命令参数（已去掉资源类型）。
+//	@return error 选项解析或下载/收录失败的原因。
+func runDownloadMaven(args []string) error {
+	f := newDownloadFlags("maven")
+	pomFile := f.fs.StringP("r", "r", "", "项目 pom.xml 路径（调外网 mvn dependency:go-offline）")
+	fromRepo := f.fs.String("from-repo", "", "本地标准 Maven 2 仓库目录（免 mvn 直接批量收录）")
+	noDeps := f.fs.Bool("no-deps", false, "命令行坐标跳过 mvn 解析，直接 HTTP 拉取单构件")
+	sources := f.fs.Bool("sources", true, "是否探测下载 -sources.jar（404 静默跳过）")
+	javadoc := f.fs.Bool("javadoc", true, "是否探测下载 -javadoc.jar（404 静默跳过）")
+	f.fs.Usage = usageDownloadMaven
+	f.fs.Parse(args)
+	common, err := f.resolveCommon()
+	if err != nil {
+		return err
+	}
+	opts := client.DownloadMavenOptions{
+		DownloadCommon: common,
+		PomFile:        *pomFile,
+		FromRepo:       *fromRepo,
+		NoDeps:         *noDeps,
+		Sources:        *sources,
+		Javadoc:        *javadoc,
+	}
+	for _, raw := range f.fs.Args() {
+		spec, err := maven.ParseCoordSpec(raw)
+		if err != nil {
+			return err
+		}
+		opts.Coords = append(opts.Coords, spec)
+	}
+	if opts.OutDir == "" {
+		opts.OutDir = "downloads"
+	}
+	client.PkgMirrorUAVersion = Version
+	if opts.FromRepo != "" {
+		log.Printf("Maven 本地仓库批量收录: %s", opts.FromRepo)
+	} else {
+		log.Printf("Maven 仓库源: %s，sources=%v javadoc=%v，代理: %s",
+			opts.MavenRepoURL, opts.Sources, opts.Javadoc, proxyDesc(opts.Proxy))
+	}
+	return client.RunDownloadMaven(opts)
+}
+
 // runDownloadPython 执行 download python 子命令（位置参数为版本列表）。
 //
 //	@param args []string 子命令参数（已去掉资源类型）。
@@ -781,7 +959,7 @@ func runUpload(args []string) error {
 func runDelete(args []string) error {
 	if len(args) == 0 {
 		usageDelete()
-		return fmt.Errorf("请指定删除类型：pypi、npm、gomod、python、node 或 golang")
+		return fmt.Errorf("请指定删除类型：pypi、npm、gomod、maven、python、node、golang 或 jdk")
 	}
 	typ := args[0]
 	if typ == "-h" || typ == "--help" || typ == "help" {
@@ -789,9 +967,9 @@ func runDelete(args []string) error {
 		return nil
 	}
 	switch typ {
-	case "pypi", "npm", "gomod", "python", "node", "golang":
+	case "pypi", "npm", "gomod", "maven", "python", "node", "golang", "jdk":
 	default:
-		return fmt.Errorf("未知的删除类型 %q（应为 pypi、npm、gomod、python、node 或 golang）", typ)
+		return fmt.Errorf("未知的删除类型 %q（应为 pypi、npm、gomod、maven、python、node、golang 或 jdk）", typ)
 	}
 	fs := flag.NewFlagSet("delete "+typ, flag.ExitOnError)
 	fs.Usage = usageDelete

@@ -74,34 +74,73 @@ type lockJSON struct {
 	Dependencies    map[string]lockPkgV1 `json:"dependencies"`
 }
 
-// lockPkgV1 占位：lockfileVersion 1 的嵌套 dependencies 结构不解析，仅用于探测。
-type lockPkgV1 struct{}
+// lockPkgV1 是 lockfileVersion 1 的嵌套 dependencies 节点字段子集。
+type lockPkgV1 struct {
+	Version      string               `json:"version"`
+	Resolved     string               `json:"resolved"`
+	Integrity    string               `json:"integrity"`
+	Bundled      bool                 `json:"bundled"`
+	Dependencies map[string]lockPkgV1 `json:"dependencies"`
+}
 
-// ParseLock 解析 package-lock.json（lockfileVersion 2/3）的 packages 节点，
+// ParseLock 解析 package-lock.json（支持 lockfileVersion 1/2/3），
 // 提取全部依赖条目。
 //
-// 条目 key 形如 node_modules/{name} 或嵌套 node_modules/a/node_modules/{name}，
-// 包名取最后一个 node_modules/ 之后的段（scoped 包保留 @scope/ 前缀）；
-// 根条目（空 key）、workspace 链接（link）、无 resolved 的 bundled 依赖跳过；
+// lockfileVersion 2/3 读取 packages 节点：条目 key 形如 node_modules/{name} 或嵌套
+// node_modules/a/node_modules/{name}，包名取最后一个 node_modules/ 之后的段；
+// lockfileVersion 1 递归遍历顶层及嵌套 dependencies 节点。
+// 根条目、workspace 链接（link）、bundled 依赖（无 resolved）静默跳过；
 // git+/file: 协议条目无法经 registry 镜像，跳过并记入 skipped 供调用方警告。
 // 结果按 name@version 去重、按包名排序。
 //
 //	@param r io.Reader package-lock.json 内容。
 //	@return []Entry 去重排序后的依赖条目。
 //	@return []string 被跳过的非 registry 条目描述（如 "@scope/pkg@1.0.0 (git+...)")。
-//	@return error JSON 解析失败，或 lockfileVersion 不在支持范围时的错误。
+//	@return error JSON 解析失败，或缺少 packages/dependencies 节点时的错误。
 func ParseLock(r io.Reader) (entries []Entry, skipped []string, err error) {
 	var lj lockJSON
 	if err := json.NewDecoder(r).Decode(&lj); err != nil {
 		return nil, nil, fmt.Errorf("解析 package-lock.json 失败: %w", err)
 	}
+	seen := map[string]bool{}
 	if len(lj.Packages) == 0 {
 		if lj.LockfileVersion == 1 && len(lj.Dependencies) > 0 {
-			return nil, nil, fmt.Errorf("lockfileVersion 1 的 lock 不支持，请用 npm ≥ 7 重新生成（npm install --package-lock-only）")
+			var walkV1 func(deps map[string]lockPkgV1)
+			walkV1 = func(deps map[string]lockPkgV1) {
+				for name, p := range deps {
+					if len(p.Dependencies) > 0 {
+						walkV1(p.Dependencies)
+					}
+					if !ValidName(name) || p.Bundled || p.Version == "" {
+						continue
+					}
+					resolved := p.Resolved
+					if resolved == "" {
+						// v1 中 git+/file: 依赖有时直接写在 version 字段里且无 resolved
+						if strings.HasPrefix(p.Version, "git+") || strings.HasPrefix(p.Version, "file:") {
+							skipped = append(skipped, fmt.Sprintf("%s@%s (%s)", name, p.Version, p.Version))
+						}
+						continue
+					}
+					if strings.HasPrefix(resolved, "git+") || strings.HasPrefix(resolved, "file:") {
+						skipped = append(skipped, fmt.Sprintf("%s@%s (%s)", name, p.Version, resolved))
+						continue
+					}
+					key := name + "@" + p.Version
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					entries = append(entries, Entry{
+						Name: name, Version: p.Version, Integrity: p.Integrity,
+					})
+				}
+			}
+			walkV1(lj.Dependencies)
+		} else {
+			return nil, nil, fmt.Errorf("package-lock.json 缺少 packages 节点（lockfileVersion=%d）", lj.LockfileVersion)
 		}
-		return nil, nil, fmt.Errorf("package-lock.json 缺少 packages 节点（lockfileVersion=%d）", lj.LockfileVersion)
 	}
-	seen := map[string]bool{}
 	for key, p := range lj.Packages {
 		// 包名取最后一个 node_modules/ 之后的段；空 key 是项目根条目
 		i := strings.LastIndex(key, "node_modules/")
@@ -205,9 +244,8 @@ type packumentJSON struct {
 			Tarball   string `json:"tarball"`
 			Integrity string `json:"integrity"`
 		} `json:"dist"`
-		Engines struct {
-			Node string `json:"node"`
-		} `json:"engines"`
+		// 老 npm 包的 engines 可能是数组（如 ["node >= 0.8"]）或字符串，保留原始 JSON 按需解析
+		Engines json.RawMessage `json:"engines"`
 	} `json:"versions"`
 }
 
@@ -275,7 +313,13 @@ func TarballInfo(body []byte, version string) (tarballURL, integrity, enginesNod
 	if !ok || v.Dist.Tarball == "" {
 		return "", "", "", fmt.Errorf("packument 不含版本 %s（可能已被撤回）", version)
 	}
-	return v.Dist.Tarball, v.Dist.Integrity, v.Engines.Node, nil
+	var eng struct {
+		Node string `json:"node"`
+	}
+	if len(v.Engines) > 0 {
+		_ = json.Unmarshal(v.Engines, &eng)
+	}
+	return v.Dist.Tarball, v.Dist.Integrity, eng.Node, nil
 }
 
 // RewriteTarballs 把 packument 中全部版本的 dist.tarball 重写为镜像地址。

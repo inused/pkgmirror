@@ -1,8 +1,8 @@
 # pkgmirror
 
-uv / pip / npm / node / go 离线镜像工具：单二进制提供服务端与客户端，为无法
-联网的环境提供 PyPI 包、CPython 与 Node 安装包、npm 包、Go 安装包与
-Go 模块的按需镜像能力。
+uv / pip / npm / node / go / java (JDK & Maven) 离线镜像工具：单二进制提供服务端与客户端，为无法
+联网的环境提供 PyPI 包、CPython 与 Node 安装包、npm 包、Go 安装包、
+Go 模块、JDK 安装包与 Maven 构件的按需镜像能力。
 
 ## 功能特性
 
@@ -12,13 +12,15 @@ Go 模块的按需镜像能力。
 - **npm 包镜像**：标准 registry 协议（packument + tarball），npm / pnpm / yarn 直接可用
 - **Go 安装包镜像**：官方 dl.google.com/go flat 布局（归档 + .sha256 伴随文件），mise / asdf-golang 换镜像变量直接可用
 - **Go 模块镜像**：module proxy 协议（.mod/.zip/.info 静态 + @v/list 与 @latest 合成），GOPROXY 指向即用；go.sum 即精确闭包清单，裸模块名自动查上游 @latest 并按 .mod 递归展开依赖（下载端免外部工具）
-- **按需下载客户端**：自动解析依赖（uv / npm），支持按版本、操作系统、架构过滤；
-  pypi 全精确清单与 npm 现成 lock 无需解析器
-- **删除能力**：命令行按类型删除包 / 模块 / 安装包，`--deps` 从包内元数据实时
+- **JDK 安装包镜像**：内置 Adoptium Temurin 自动下载 + `--from-dir` 任意厂商手工目录批量收录，内网浏览页下载解压配 `JAVA_HOME` 或 `mise link`
+- **Maven 仓库镜像**：标准 Maven 2 布局（支持 Release 与 `-SNAPSHOT`、自动按需计算 `.sha1`/`.md5`/`.sha256`/`.sha512`、动态 `maven-metadata.xml`、以及 `mvn deploy` HTTP PUT）；下载端支持命令行坐标、`-r pom.xml`、`--from-repo` 批量搬运，默认附带 `-sources.jar`/`-javadoc.jar`
+- **按需下载客户端**：自动解析依赖（uv / npm / mvn），支持按版本、操作系统、架构过滤；
+  pypi 全精确清单、npm 现成 lock、maven `--no-deps` / `--from-repo` 与 jdk `--from-dir` 无需解析器
+- **删除能力**：命令行按类型删除包 / 模块 / 构件 / 安装包，`--deps` 从包内元数据实时
   推导依赖图做保守级联（不再被引用的传递依赖一并删除）；浏览页行尾删除按钮
 - **网页管理**：文件浏览、包上传、接入配置一键复制
 - **零依赖部署**：单二进制 + 文件目录存储，无数据库等中间件
-- **可扩展**：数据目录与页面按镜像类型平铺组织（`pypi/`、`python/`、`npm/`、`node/`、`golang/`、`gomod/`，可继续扩展）
+- **可扩展**：数据目录与页面按镜像类型平铺组织（`pypi/`、`python/`、`npm/`、`node/`、`golang/`、`gomod/`、`jdk/`、`maven/`，可继续扩展）
 - 跨平台：Linux / Windows（含 Win7）/ macOS，HTTP 代理与镜像源可配
 
 ## 环境要求
@@ -48,6 +50,10 @@ cp resources/server.example.toml server.toml   # 修改监听地址、数据目�
 ./pkgmirror download golang 1.23                      # Go 安装包（默认主流平台，--all-platforms 全量）
 ./pkgmirror download gomod -r go.sum                  # Go 模块闭包（无需外部工具）
 ./pkgmirror download gomod github.com/spf13/cobra     # 裸名自动取最新稳定版并递归展开依赖
+./pkgmirror download jdk 21                           # JDK 安装包（Adoptium 自动下载）
+./pkgmirror download jdk --from-dir /path/to/jdks     # JDK 手工目录收录（不限厂商）
+./pkgmirror download maven org.apache.commons:commons-lang3:3.14.0  # Maven 构件（含依赖、默认带 sources/javadoc）
+./pkgmirror download maven --from-repo /tmp/m2-repo   # Maven 本地仓库批量搬运（免 mvn）
 
 # 4. 上传（把 downloads/ 目录传给服务端）
 ./pkgmirror upload --server http://user:pass@host:port downloads
@@ -94,6 +100,7 @@ export GO_DOWNLOAD_MIRROR=http://user:pass@host:19999/mirror/golang        # asd
 - [docs/npm设计.md](docs/npm设计.md) —— npm 镜像的协议差异、模式与约束
 - [docs/node设计.md](docs/node设计.md) —— Node 镜像的 dist 布局协议、版本管理器接入与 Python 页面标注
 - [docs/golang设计.md](docs/golang设计.md) —— Go 镜像的 flat 布局、module proxy 协议、GOTOOLCHAIN 约束与接入
+- [docs/java设计.md](docs/java设计.md) —— JDK 安装包（自动下载 + 手工目录收录）与 Maven 2 仓库（Release / -SNAPSHOT / `mvn deploy`）设计
 
 ## 项目结构
 
@@ -105,9 +112,11 @@ internal/npm       npm 协议（包名校验、lock 解析、packument 重写、
 internal/node      node dist 协议（index.json 解析、版本选择、平台映射、SHASUMS 校验）
 internal/golang    Go dl 协议（发布清单解析、版本选择、平台白名单过滤）
 internal/gomod     Go module proxy 协议（路径转义、go.sum 解析、版本比较）
+internal/jdk       JDK 协议（Adoptium API 解析、通用版本识别、本地手工目录扫描）
+internal/maven     Maven 2 协议（坐标校验、版本比较、metadata 合成、POM 解析、本地仓库扫描）
 internal/manifest  下载产出目录的清单契约
-internal/server    服务端（路由、页面、上传）
-internal/client    客户端（下载、上传、配置）
+internal/server    服务端（路由、页面、上传、删除）
+internal/client    客户端（下载、上传、删除、配置）
 resources/         项目附属资源（示例配置等，扩展新镜像时在此新增）
 scripts/           交叉编译脚本（sh / bat）
 docs/              文档

@@ -243,7 +243,7 @@ func downloadNpmOnce(ctx context.Context, client *http.Client, url, dest, sri st
 //	@return error 识别失败、npm 缺失或生成失败的原因。
 func prepareNpmLock(opts DownloadNpmOptions) (string, func(), error) {
 	if opts.LockFile == "" {
-		return generateNpmLock(opts.Packages, "", opts.Registry)
+		return generateNpmLock(opts.Packages, "", opts.Registry, opts.Proxy)
 	}
 	kind, err := detectReqFile(opts.LockFile)
 	if err != nil {
@@ -252,7 +252,7 @@ func prepareNpmLock(opts DownloadNpmOptions) (string, func(), error) {
 	if kind == "lock" {
 		return opts.LockFile, nil, nil
 	}
-	return generateNpmLock(opts.Packages, opts.LockFile, opts.Registry)
+	return generateNpmLock(opts.Packages, opts.LockFile, opts.Registry, opts.Proxy)
 }
 
 // detectReqFile 按 JSON 内容识别 -r 文件类型。
@@ -272,6 +272,7 @@ func detectReqFile(path string) (string, error) {
 	var probe struct {
 		LockfileVersion int            `json:"lockfileVersion"`
 		Dependencies    map[string]any `json:"dependencies"`
+		DevDependencies map[string]any `json:"devDependencies"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return "", fmt.Errorf("无法识别 %s：不是合法 JSON（yarn.lock / pnpm-lock.yaml 请先在外网机执行 npm install --package-lock-only 转为 package-lock.json）", path)
@@ -279,10 +280,10 @@ func detectReqFile(path string) (string, error) {
 	if probe.LockfileVersion != 0 {
 		return "lock", nil
 	}
-	if probe.Dependencies != nil {
+	if probe.Dependencies != nil || probe.DevDependencies != nil {
 		return "manifest", nil
 	}
-	return "", fmt.Errorf("无法识别 %s：既无 lockfileVersion 也无 dependencies 字段", path)
+	return "", fmt.Errorf("无法识别 %s：既无 lockfileVersion 也无 dependencies/devDependencies 字段", path)
 }
 
 // generateNpmLock 调外网机 npm 生成 package-lock.json。
@@ -296,7 +297,7 @@ func detectReqFile(path string) (string, error) {
 //	@return string 生成的 lock 路径（临时目录内）。
 //	@return func() 清理临时目录的函数。
 //	@return error npm 缺失、版本过低、输入为空或生成失败的原因。
-func generateNpmLock(packages []string, manifestFile, registry string) (string, func(), error) {
+func generateNpmLock(packages []string, manifestFile, registry, proxy string) (string, func(), error) {
 	if _, err := exec.LookPath("npm"); err != nil {
 		return "", nil, fmt.Errorf("未找到 npm；请安装 npm ≥ 7，或用 -r 提供现成的 package-lock.json（无需 npm）")
 	}
@@ -345,9 +346,16 @@ func generateNpmLock(packages []string, manifestFile, registry string) (string, 
 		cleanup()
 		return "", nil, err
 	}
-	// --package-lock-only 只生成 lock 不安装；--no-audit/--no-fund 跳过无关节点
-	cmd := exec.Command("npm", "install", "--package-lock-only", "--no-audit", "--no-fund", "--registry", registry)
+	// --package-lock-only 只生成 lock 不安装；--legacy-peer-deps 兼容 pnpm/yarn 项目的宽松 peer 约束；
+	// --no-audit/--no-fund 跳过无关节点
+	cmd := exec.Command("npm", "install", "--package-lock-only", "--legacy-peer-deps", "--no-audit", "--no-fund", "--registry", registry)
 	cmd.Dir = tmpDir
+	if proxy != "" {
+		cmd.Env = append(os.Environ(),
+			"HTTP_PROXY="+proxy, "HTTPS_PROXY="+proxy,
+			"http_proxy="+proxy, "https_proxy="+proxy,
+		)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		cleanup()

@@ -4,8 +4,11 @@
 # 监听地址
 listen = ":19999"
 
-# 数据根目录：PyPI 包存放在 <root>/pypi/，Python 安装包存放在 <root>/python/，
-# npm 包存放在 <root>/npm/
+# 对外访问的路径前缀（可选）。
+# 留空 "" 表示不加前缀；使用 Nginx 等反向代理把服务放到子路径下时填写，例如 "/pkgmirror"。
+base_path = ""
+
+# 数据根目录：按镜像类型平铺子目录（pypi/、python/、npm/、node/、golang/、gomod/、jdk/、maven/）
 root = "./data"
 
 # Basic auth 用户表（用户名 = "密码"）。
