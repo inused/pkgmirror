@@ -322,42 +322,108 @@ func TarballInfo(body []byte, version string) (tarballURL, integrity, enginesNod
 	return v.Dist.Tarball, v.Dist.Integrity, eng.Node, nil
 }
 
-// RewriteTarballs 把 packument 中全部版本的 dist.tarball 重写为镜像地址。
+// RewriteTarballs 把 packument 中版本的 dist.tarball 重写为镜像地址，
+// 并在传入 availableFiles 时裁剪掉磁盘上不存在 .tgz 的版本与无效 dist-tags。
 //
-// 服务端返回 packument 前调用：npm 按包内 URL 下载 tarball，不重写则会
-// 绕过镜像直连官方源。文件名取原 URL 尾段（与官方命名一致），重写后的
-// URL 形如 {schemeHost}/mirror/npm/{name}/-/{file}，与官方 URL 结构相同
-// （scope 不编码，npm 请求时自行处理）。packument 各字段均为字符串或
-// 对象，map 反序列化再序列化无损。
+// 服务端返回 packument 前调用：
+//   - npm 按包内 URL 下载 tarball，不重写则会绕过镜像直连官方源；
+//   - packument 原始文件含上游全部历史版本，若不按磁盘实际存在的 .tgz 裁剪，
+//     无 package-lock.json 安装时 npm 可能选到未下载的邻近版本导致 404。
 //
 //	@param body []byte packument 原始 JSON。
 //	@param schemeHost string 镜像对外地址（如 http://host:8080），不含路径。
 //	@param name string 完整包名，可含 scope。
-//	@return string 重写后的 packument JSON。
+//	@param availableFiles map[string]bool 磁盘上实际存在的 tarball 文件名集合；为 nil 时保留全部版本，不裁剪。
+//	@return []byte 重写并裁剪后的 packument JSON。
 //	@return error body 不是合法 JSON 对象时的错误（此时调用方应返回原文件并告警）。
-func RewriteTarballs(body []byte, schemeHost, name string) ([]byte, error) {
+func RewriteTarballs(body []byte, schemeHost, name string, availableFiles map[string]bool) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, err
 	}
-	if versions, ok := doc["versions"].(map[string]any); ok {
-		for _, v := range versions {
+	versions, hasVersions := doc["versions"].(map[string]any)
+	if hasVersions {
+		for ver, v := range versions {
 			vm, ok := v.(map[string]any)
 			if !ok {
+				if availableFiles != nil {
+					delete(versions, ver)
+				}
 				continue
 			}
 			dm, ok := vm["dist"].(map[string]any)
 			if !ok {
+				if availableFiles != nil {
+					delete(versions, ver)
+				}
 				continue
 			}
 			tb, _ := dm["tarball"].(string)
 			if tb == "" {
+				if availableFiles != nil {
+					delete(versions, ver)
+				}
 				continue
 			}
-			dm["tarball"] = schemeHost + "/mirror/npm/" + name + "/-/" + fileNameOf(tb)
+			file := fileNameOf(tb)
+			if availableFiles != nil && !availableFiles[file] {
+				delete(versions, ver)
+				continue
+			}
+			dm["tarball"] = schemeHost + "/mirror/npm/" + name + "/-/" + file
 		}
 	}
+	if availableFiles != nil && hasVersions {
+		fixDistTags(doc, versions)
+	}
 	return json.Marshal(doc)
+}
+
+// fixDistTags 清理指向已裁剪版本的 dist-tags，并在 latest 缺失时将其指向剩余最高版本。
+//
+//	@param doc map[string]any packument 顶层对象。
+//	@param versions map[string]any 裁剪后保留的版本映射。
+func fixDistTags(doc, versions map[string]any) {
+	tags, ok := doc["dist-tags"].(map[string]any)
+	if !ok {
+		return
+	}
+	for tag, target := range tags {
+		ver, _ := target.(string)
+		if _, exists := versions[ver]; !exists {
+			delete(tags, tag)
+		}
+	}
+	if _, hasLatest := tags["latest"]; !hasLatest && len(versions) > 0 {
+		tags["latest"] = highestVersion(versions)
+	}
+}
+
+// highestVersion 从 versions 键集合中选出最高版本号（优先按 semver 比较，非标准 semver 按字典序比较）。
+//
+//	@param versions map[string]any 版本号到版本对象的映射。
+//	@return string 选出的最高版本号；versions 为空时返回空字符串。
+func highestVersion(versions map[string]any) string {
+	var best string
+	var bestSV semVer
+	bestParsed := false
+	for ver := range versions {
+		sv, ok := parseSemVer(ver)
+		if best == "" {
+			best, bestSV, bestParsed = ver, sv, ok
+			continue
+		}
+		if ok && bestParsed {
+			if sv.compare(bestSV) > 0 {
+				best, bestSV = ver, sv
+			}
+		} else if ok && !bestParsed {
+			best, bestSV, bestParsed = ver, sv, true
+		} else if !ok && !bestParsed && ver > best {
+			best = ver
+		}
+	}
+	return best
 }
 
 // fileNameOf 从 URL 尾段提取文件名，查询串与片段不计入。

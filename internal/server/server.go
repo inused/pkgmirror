@@ -1097,20 +1097,29 @@ func (s *Server) handleNpm(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, path)
 }
 
-// servePackument 返回包的 packument，tarball 地址重写为本镜像地址。
+// servePackument 返回包的 packument，按磁盘实际存在的 .tgz 裁剪版本并将 tarball 地址重写为本镜像地址。
 //
 //	@param w http.ResponseWriter 响应写入器。
 //	@param r *http.Request 请求（取 Host 拼镜像地址）。
 //	@param name string 完整包名，可含 scope。
 func (s *Server) servePackument(w http.ResponseWriter, r *http.Request, name string) {
-	path := filepath.Join(s.cfg.Root, "npm", filepath.FromSlash(name), "packument.json")
+	pkgDir := filepath.Join(s.cfg.Root, "npm", filepath.FromSlash(name))
+	path := filepath.Join(pkgDir, "packument.json")
 	body, err := os.ReadFile(path)
 	if err != nil {
 		s.npmNotFound(w, r)
 		return
 	}
+	available := map[string]bool{}
+	if entries, err := os.ReadDir(pkgDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".tgz") {
+				available[e.Name()] = true
+			}
+		}
+	}
 	// 协议取 X-Forwarded-Proto / TLS，拼上请求 Host 与可选路径前缀
-	out, err := npm.RewriteTarballs(body, requestScheme(r)+"://"+r.Host+s.cfg.BasePath, name)
+	out, err := npm.RewriteTarballs(body, requestScheme(r)+"://"+r.Host+s.cfg.BasePath, name, available)
 	if err != nil {
 		// 非法 packument：按原文返回并告警，npm 端会因版本缺失自行报错
 		log.Printf("重写 %s 的 packument 失败，按原文返回: %v", name, err)

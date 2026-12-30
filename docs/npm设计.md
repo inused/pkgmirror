@@ -14,7 +14,7 @@
 3. 复用现有 Basic auth、上传幂等、manifest 契约与页面框架。
 
 不做：`npm publish`、search / audit / dist-tags 修改等非安装接口（404 即可，
-npm 对这些请求失败不阻塞安装）、packument 版本裁剪、pnpm-lock / yarn.lock
+npm 对这些请求失败不阻塞安装）、pnpm-lock / yarn.lock
 的下载端解析器（统一用 npm 生成 lock，见 §7）、HTTPS。
 
 ## 2. 与 PyPI 镜像的本质差异
@@ -84,10 +84,12 @@ data/
   packument 与 tarball，再解出完整包名；
 - 包名白名单新增 npm 正则：scope 为 `@[a-z0-9-~][a-z0-9-._~]*`，名部分为
   `[a-z0-9-~][a-z0-9-._~]*`，与 PEP 503 的 `nameRe` 相互独立；
-- tarball 重写：`encoding/json` 解为 `map[string]any`，遍历 `versions.*.
-  dist.tarball` 替换为 `http://{请求Host}/mirror/npm/{name}/-/{file}` 后序列化
-  返回（packument 无数值敏感字段，精度无损）；packument 不存在时 404 并
-  提示外网补下载（沿用 python 404 提示页做法）；
+- tarball 重写与版本裁剪：`encoding/json` 解为 `map[string]any`，按该包目录下
+  实际存在的 `.tgz` 裁剪 `versions` 中未下载的版本，同步清理失效的 `dist-tags`
+  （`latest` 被裁掉时指向剩余最高版本），再将保留版本的 `dist.tarball` 替换为
+  `http://{请求Host}/mirror/npm/{name}/-/{file}` 后序列化返回（packument 无数值
+  敏感字段，精度无损）；packument 不存在时 404 并提示外网补下载（沿用 python
+  404 提示页做法）；
 - 首页统计与导航新增 npm 包；npm 包浏览页复用 browse 模板；上传表单
   type 增加 `npm` 选项。
 
@@ -233,8 +235,10 @@ packument 已全量镜像，内网包管理器重新解析也有据可依；都�
    `npm view` 类查询拿不到完整信息，可接受。
 3. **lockfile 格式演进**：`packages` 节点自 npm 7 起稳定；解析失败时报错
    并提示升级 pkgmirror，与 uv 元数据的处理口径一致。
-4. **packument 体积**：热门包全量版本可达数 MB（corgi 已显著缩小），不裁
-   剪版本；10 人规模磁盘与带宽可接受。
+4. **packument 体积与返回裁剪**：磁盘上保存上游 corgi packument 原文（便于
+   后续增量补下其他版本时无需重拉元数据），服务端返回时按磁盘实际存在的
+   `.tgz` 动态裁剪 `versions` 与 `dist-tags`，避免无 `package-lock.json` 安装
+   时 npm 选到未下载的邻近版本而 404。
 5. **--node 只校验不选版**：engines 不兼容时报错需人工调整 range 重新
    解析（npm 无按目标 node 解析的能力）；校验宽松（range 非法视为满足），
    宁可漏报不误杀。

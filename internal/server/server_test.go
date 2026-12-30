@@ -830,12 +830,17 @@ func TestBasePathAndForwardedProto(t *testing.T) {
 		t.Errorf("PEP 503 链接应带前缀，得到: %s", string(simpleBytes))
 	}
 
-	// 7. 上传 npm packument 后，tarball 地址带 https 与前缀
+	// 7. 上传 npm packument 与对应 tarball 后，tarball 地址带 https 与前缀
 	packument := []byte(`{"name":"demo","versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz"}}}}`)
 	resp = postUpload(t, ts.URL+"/pkgmirror", "", "", "npm", "demo", "", "", "packument.json", packument)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("带前缀上传 npm packument 应 200，得到 %d", resp.StatusCode)
+	}
+	resp = postUpload(t, ts.URL+"/pkgmirror", "", "", "npm", "demo", "", "", "demo-1.0.0.tgz", []byte("fake-tgz"))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("带前缀上传 npm tarball 应 200，得到 %d", resp.StatusCode)
 	}
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/pkgmirror/mirror/npm/demo", nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
